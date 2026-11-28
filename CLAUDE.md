@@ -299,3 +299,10 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
   `birthDate` column and not by one of `id` alone (operations.rkt's test says both). The notes a
   user sees are the same — `unread.rkt` already kept only what a chain reads. A view of two
   columns over 5,000 Observations: 64 -> 42 ms in the engine. No file here changed but that test.
+
+- **A view RUN with a path to an element the type lacks is refused at the path** (2026-11-28;
+  workspace.rkt `run`: `path-problems` asked first). `query("view", "SELECT id, gendr FROM
+  Patient")` failed on the first resource with the engine's own words (`fhirpath: no element
+  Patient.gendr`, no place), and over no data answered an empty table; it is `1:12: no element
+  Patient.gendr (did you mean `gender`?)`, a positioned diagnostic, whatever the data. The command
+  line keeps its warning (it may be reading the data as another FHIR version than the view's).

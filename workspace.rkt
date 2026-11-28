@@ -10,7 +10,7 @@
 
 (require racket/contract racket/list racket/string racket/runtime-path racket/file json
          fhir/lang/workspace
-         (only-in fhir/diagnostic diagnostic diagnostic? loc exn:fail:diagnostic exn:fail:diagnostic? exn:fail:diagnostic-diagnostic)
+         (only-in fhir/diagnostic diagnostic diagnostic? diagnostic-severity diagnostic-message loc exn:fail:diagnostic exn:fail:diagnostic? exn:fail:diagnostic-diagnostic)
          (only-in fhir/operation exn:fail:operation? exn:fail:operation-outcome)
          (only-in fhir/data-source current-data-source data-source-all data-source-read)
          (only-in "view.rkt" view-columns rewrite-sof exn:fail:view? exn:fail:view-path)
@@ -199,6 +199,11 @@
 
 (define (run ws path text opts)
   (define v (view ws path text))
+  ;; a path to an element the type lacks is refused at its place in the text, before the data is
+  ;; read: run all the same, it failed on the first resource with the engine's own words ("no
+  ;; element Patient.gendr", no line), and over no data it answered an empty table
+  (for ([d (in-list (path-problems path text v))] #:when (eq? (diagnostic-severity d) 'error))
+    (raise (exn:fail:diagnostic (diagnostic-message d) (current-continuation-marks) d)))
   (define cols (columns v))
   ;; what the view reads that the data's read left out is said with the rows (`unread`)
   (define-values (all unread) (with-unread v (version-name ws) (lambda () (view-rows v))))
@@ -322,4 +327,15 @@
                 "   \"column\": [{\"name\": \"f\", \"path\": \"family\"}, {\"name\": \"g\", \"path\": \"given.first()\"}]}]}"))
   (check-equal? (map (lambda (d) (list (loc-line (diagnostic-loc d)) (diagnostic-message d)))
                      (path-problems "/tmp/each.view.json" each (string->jsexpr each)))
-                '((2 "no element Patient.nmae (did you mean `name`?)"))))
+                '((2 "no element Patient.nmae (did you mean `name`?)")))
+  ;; a path to an element the type lacks is refused when the view is RUN too, at its place in the
+  ;; text, whatever the data (it failed on the first resource with the engine's words and no
+  ;; place, and over no data answered an empty table)
+  (for ([resources (list '() (list (hasheq 'resourceType "Patient" 'id "a" 'gender "female")))])
+    (parameterize ([current-data-source (resources->data-source resources)])
+      (define d (with-handlers ([exn:fail:diagnostic? exn:fail:diagnostic-diagnostic]) (run ws #f "SELECT id, gendr FROM Patient" (hasheq))))
+      (check-true (diagnostic? d))
+      (check-equal? (list (diagnostic-message d) (loc-line (diagnostic-loc d)) (loc-column (diagnostic-loc d)))
+                    '("no element Patient.gendr (did you mean `gender`?)" 1 12))
+      (check-equal? (run-result-rows (run ws #f "SELECT id, gender FROM Patient" (hasheq)))
+                    (for/list ([r (in-list resources)]) (hasheq 'id "a" 'gender "female"))))))
