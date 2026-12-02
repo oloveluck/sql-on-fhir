@@ -306,3 +306,9 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
   Patient.gendr`, no place), and over no data answered an empty table; it is `1:12: no element
   Patient.gendr (did you mean `gender`?)`, a positioned diagnostic, whatever the data. The command
   line keeps its warning (it may be reading the data as another FHIR version than the view's).
+
+
+- **`--fhir-version` read as the family reads it** (2026-12-02): `cli.rkt`'s `fhir-versions` is
+  each release's own version (R6's is `6.0.0-ballot4`), and `version-asked` reads a version as the
+  foundation's `fhir/release` does, so `6.0.0`, `6.0.0-ballot4` and `R6` are one. It took `6.0.0`
+  and refused `6.0.0-ballot4`, which `raco fhir-mcp init` took and `6.0.0` it refused.

@@ -280,7 +280,7 @@
 ;; usages are these rows (`command-usages`).
 (define ways-to-run
   (rows 'run
-   '("raco sql-on-fhir run <view.sof | view.json | view.rkt> [<data dir | bundle.json | resource.json>] [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0]"
+   '("raco sql-on-fhir run <view.sof | view.json | view.rkt> [<data dir | bundle.json | resource.json>] [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]"
      own (cli.rkt cmd-run) ()
      "a view over data, the table on standard output; this is $sql-run")
    '("a view as source text" own (sof.rkt read-sof) ()
@@ -293,8 +293,8 @@
      "a folder of JSON files one resource to a file, a file holding a Bundle, or a file holding one resource; none: the heading and no rows")
    '("--format ndjson|json|csv|fhir" own (cli.rkt cmd-run) ()
      "$sql-run's _format; ndjson unless said")
-   '("--fhir-version 4.0.1|5.0.0|6.0.0" own (cli.rkt load-tower!) ()
-     "the FHIR version the data is read as; 6.0.0 (the version the view model is built over) unless said")
+   '("--fhir-version 4.0.1|5.0.0|6.0.0-ballot4" own (cli.rkt load-tower!) ()
+     "the FHIR version the data is read as; R6's fourth ballot (the version the view model is built over) unless said; 6.0.0 and a release's name (R4) are read too")
    '("raco sql-on-fhir compile <file.sof> [-o <dir>]" own (cli.rkt cmd-compile) ()
      "source text to the ViewDefinitions it states, as FHIR JSON: printed, or each written to <dir>/<name>.view.json")
    '("raco sql-on-fhir decompile <view.json>…" own (cli.rkt cmd-decompile) ()

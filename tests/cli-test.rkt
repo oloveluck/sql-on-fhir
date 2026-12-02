@@ -75,7 +75,7 @@
   ;; a version there is no tower for is a usage error
   (define unknown (run "meds.json" "r4" "--fhir-version" "3.0.2"))
   (check-equal? (car unknown) 2)
-  (check-regexp-match #rx"^raco sql-on-fhir run: --fhir-version takes 4.0.1, 5.0.0 or 6.0.0 [(]got 3.0.2[)]\nusage: " (caddr unknown)))
+  (check-regexp-match #rx"^raco sql-on-fhir run: --fhir-version takes 4.0.1, 5.0.0 or 6.0.0-ballot4 [(]got 3.0.2[)]\nusage: " (caddr unknown)))
 
 (test-case "a path to an element the type lacks in the version read is a warning, at its place in the file"
   (apply write! "meds-r4-path.json" (meds "medicationCodeableConcept.text"))

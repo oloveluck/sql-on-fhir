@@ -495,7 +495,7 @@ reading stopped.}]
 The command you will use is @tt{run}. The others are for people working on the package itself.
 
 @tabular[#:style 'boxed #:sep @hspace[2]
-(list (list @tt{raco sql-on-fhir run view.sof data/ [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0]} @elem{a view (source text, JSON, or a @hash-lang[] @tt{sql-on-fhir} module of any extension) over a directory, Bundle or resource})
+(list (list @tt{raco sql-on-fhir run view.sof data/ [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]} @elem{a view (source text, JSON, or a @hash-lang[] @tt{sql-on-fhir} module of any extension) over a directory, Bundle or resource})
       (list @tt{raco sql-on-fhir compile view.sof [-o dir]} @elem{the views a text states, as the standard's JSON; with @tt{-o}, each in a file of that folder (@secref["text"])})
       (list @tt{raco sql-on-fhir decompile view.json} "a view given as JSON, as text")
       (list @tt{raco sql-on-fhir features [<table>] [--json]} @elem{everything the package does, as a list (@secref["features"])})

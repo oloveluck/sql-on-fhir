@@ -2,7 +2,7 @@
 
 ;;; cli.rkt — `raco sql-on-fhir <command>`.
 ;;;
-;;;   raco sql-on-fhir run <view.json | view.rkt> [<data>] [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0]
+;;;   raco sql-on-fhir run <view.json | view.rkt> [<data>] [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]
 ;;;       run a ViewDefinition ($sql-run) over FHIR data: a directory of JSON files, a Bundle or a
 ;;;       resource; the view as source text (a .sof file: the first view it states), as JSON, or as
 ;;;       a #lang sql-on-fhir module. The data is read as FHIR R6 (the
@@ -30,6 +30,7 @@
          (only-in "features.rkt" command-usages features features-of tables table-area features->text features->jsexpr)
          (only-in fhir/serialize/to-json node->jsexpr)
          (only-in fhir/model/registry pin-registered-types!)
+         (only-in fhir/release releases release-of release-name release-version fhir-version-list)
          (only-in fhir/diagnostic diagnostic-message diagnostic-loc loc-line loc-column
                   exn:fail:diagnostic? exn:fail:diagnostic-diagnostic)
          (only-in fhir/serialize/fhir-json fhir-json->string))
@@ -67,9 +68,15 @@
 (define-runtime-module-path-index decompile-module 'sql-on-fhir/decompile)
 (define-runtime-module-path-index r4-tower 'fhir/r4/schemas)
 (define-runtime-module-path-index r5-tower 'fhir/r5/schemas)
-;; fhir-versions : (listof (list --fhir-version-value name tower|#f))   #f: R6, the view model's own
-(define fhir-versions (list (list "4.0.1" "R4" r4-tower) (list "5.0.0" "R5" r5-tower) (list "6.0.0" "R6" #f)))
-(define default-fhir-version "6.0.0")
+;; fhir-versions : (listof (list version name tower|#f))   each release's own version (fhir/release),
+;; its name and the module of its types; #f: R6, the view model's own. `--fhir-version` names one
+;; as fhir/release reads a version: "6.0.0" and "R6" are "6.0.0-ballot4".
+(define fhir-versions (list (list "4.0.1" "R4" r4-tower) (list "5.0.0" "R5" r5-tower) (list "6.0.0-ballot4" "R6" #f)))
+(define default-fhir-version "6.0.0-ballot4")
+;; version-asked : string -> (list version name tower|#f) | #f
+(define (version-asked text)
+  (define r (release-of text))
+  (and r (assoc (release-version r) fhir-versions)))
 
 ;; load-tower! : module-path-index | #f -> void   the data's tower, kept against the view model's
 (define (load-tower! tower)
@@ -189,9 +196,9 @@
   (when (null? ps) (usage-error "sql-on-fhir" usages "run"))
   (require-files! "sql-on-fhir" usages "run" (list (car ps)))
   (define version
-    (or (assoc (opt args "--fhir-version" default-fhir-version) fhir-versions)
+    (or (version-asked (opt args "--fhir-version" default-fhir-version))
         (usage-error "sql-on-fhir" usages "run"
-                     (format "--fhir-version takes 4.0.1, 5.0.0 or 6.0.0 (got ~a)" (opt args "--fhir-version" #f)))))
+                     (format "--fhir-version takes ~a (got ~a)" fhir-version-list (opt args "--fhir-version" #f)))))
   (load-tower! (caddr version))
   (define $sql-run (dynamic-require operations-module '$sql-run))
   (define-values (view statement) (read-view (car ps)))
@@ -349,7 +356,7 @@
                                   [n (in-list (feature-names f))] [m (in-value (regexp-match #rx"^_format=(.*)$" n))] #:when m)
                         (cadr m))
                       string<?))
-  (for ([o (in-list '("--format ndjson|json|csv|fhir" "--fhir-version 4.0.1|5.0.0|6.0.0"))])
+  (for ([o (in-list '("--format ndjson|json|csv|fhir" "--fhir-version 4.0.1|5.0.0|6.0.0-ballot4"))])
     (check-true (string-contains? (cadr (assoc "run" usages)) (string-append "[" o "]")) o))
   ;; `features`: every table, one table, as JSON; a table there is not is a usage error
   (define (printed . args) (let ([o (open-output-string)]) (parameterize ([current-output-port o]) (cmd-features args)) (get-output-string o)))
@@ -370,7 +377,10 @@
                 "v.sof: car: contract violation at 12:30:45: x")
   ;; options take a value and are no positional argument
   (check-equal? (positional '("v.json" "--fhir-version" "4.0.1" "data" "--format" "csv")) '("v.json" "data"))
-  (check-equal? (map car fhir-versions) '("4.0.1" "5.0.0" "6.0.0"))
+  (check-equal? (map car fhir-versions) (map release-version releases) "a row for each release the foundation has")
+  (check-equal? (map cadr fhir-versions) (map release-name releases))
+  (check-equal? (map (lambda (t) (let ([v (version-asked t)]) (and v (cadr v)))) '("4.0.1" "R4" "5.0" "6.0.0" "6.0.0-ballot4" "r6" "3.0.2"))
+                '("R4" "R4" "R5" "R6" "R6" "R6" #f))
   (check-true (and (assoc default-fhir-version fhir-versions) #t)))
 
 (module+ main
