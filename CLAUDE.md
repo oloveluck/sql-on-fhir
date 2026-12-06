@@ -312,3 +312,10 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
   each release's own version (R6's is `6.0.0-ballot4`), and `version-asked` reads a version as the
   foundation's `fhir/release` does, so `6.0.0`, `6.0.0-ballot4` and `R6` are one. It took `6.0.0`
   and refused `6.0.0-ballot4`, which `raco fhir-mcp init` took and `6.0.0` it refused.
+
+- **An Expr holds its procedure** (2026-12-06; fhirpath's EXPERIMENTS.md). view.rkt's `expr` keeps
+  `run`, fhirpath's `fhirpath-procedure` of its AST with no check (the Expr's own `verdicts` are the
+  static pass per focus type, as before); `eval-expr` and `null-row` call it with the constants and
+  `%rowIndex` as externals. It was `fp-eval` over a `make-env` made for every cell. A view of six
+  columns, a `forEachOrNull` and a `where` over 1,946 Observations, reading included: 32 -> 24 µs a
+  resource. 144/144, every test as it was (1,593).

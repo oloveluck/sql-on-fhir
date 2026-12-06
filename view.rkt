@@ -37,8 +37,9 @@
 ;;;                           or-null? (`forEachOrNull`), the one null row
 ;;;   (repeat exprs)          over every element reached by following the paths to any depth
 ;;; A Col is (col name expr collection?) — name : Symbol
-;;; An Expr is (expr text ast verdicts) — a path parsed once, getResourceKey/getReferenceKey
-;;;   rewritten; verdicts : focus type -> #f | exn, the static pass's answer, asked once per type
+;;; An Expr is (expr text ast verdicts run) — a path parsed once, getResourceKey/getReferenceKey
+;;;   rewritten; verdicts : focus type -> #f | exn, the static pass's answer, asked once per type;
+;;;   run : (roots externals -> items), the path made ready to evaluate (fhirpath-procedure)
 ;;;
 ;;; (features.rkt lists every element of a view with the definition here that reads it.)
 ;;;
@@ -55,9 +56,8 @@
          (only-in fhir/diagnostic exn:fail:diagnostic? exn:fail:diagnostic-diagnostic diagnostic-message)
          (only-in fhirpath/parser/parse parse-fhirpath)
          (only-in fhirpath/parser/ast fp-call fp-invoke fp-binop fp-unop fp-index fp-typeop fp-lit)
-         (only-in fhirpath/eval fp-eval)
+         (only-in fhirpath/eval fhirpath-procedure)
          (only-in fhirpath/analyze analyze)
-         (only-in fhirpath/environment make-env)
          (only-in fhirpath/value item->system fp-long? fp-long-v)
          (only-in fhirpath/decimal fp-decimal? decimal->string)
          (only-in fhirpath/temporal-ops moment? moment->string moment-kind)
@@ -83,7 +83,7 @@
 (struct each (expr or-null?))
 (struct repeat (exprs))
 (struct col (name expr collection?))
-(struct expr (text ast verdicts))
+(struct expr (text ast verdicts run))
 (struct exn:fail:view exn:fail (path))
 
 ;; refuse : (or/c string #f) format-string value … -> raises exn:fail:view
@@ -137,7 +137,8 @@
 (define (compile-path text owner)
   (unless (string? text) (refuse #f "~a has no `path`" owner))
   (cond [(path-syntax-problem text) => (lambda (problem) (refuse text "~a" problem))])
-  (expr text (rewrite-sof (parse-fhirpath text)) (make-hasheq)))
+  (define ast (rewrite-sof (parse-fhirpath text)))
+  (expr text ast (make-hasheq) (fhirpath-procedure ast #f)))
 
 ;; path-syntax-problem : string -> string | #f   what is wrong with a path's syntax, as a sentence
 ;; (#f: it is FHIRPath). The `#lang sql-on-fhir` reader asks it of every path a file writes.
@@ -227,7 +228,7 @@
 (define (null-row s consts)
   (append (for/list ([c (in-list (sel-columns s))])
             (define items (with-handlers ([exn:fail? (lambda (_) '())])
-                            (fp-eval (expr-ast (col-expr c)) '() (make-env '() #:externals (hash-set consts "rowIndex" (list 0))))))
+                            ((expr-run (col-expr c)) '() (hash-set consts "rowIndex" (list 0)))))
             (cons (col-name c) (cell c (if (or (col-collection? c) (null? items)) items (list (car items))))))
           (append-map (lambda (sub) (null-row sub consts)) (sel-selects s))
           (if (pair? (sel-unions s)) (null-row (car (sel-unions s)) consts) '())))
@@ -255,8 +256,7 @@
 ;; then the evaluation), the first once per focus type
 (define (eval-expr x focus consts idx)
   (cond [(static-problem x focus) => raise]
-        [else (fp-eval (expr-ast x) (list focus)
-                       (make-env (list focus) #:externals (hash-set consts "rowIndex" (list idx))))]))
+        [else ((expr-run x) (list focus) (hash-set consts "rowIndex" (list idx)))]))
 
 ;; eval-tolerant : like eval-expr, but an UNKNOWN-ELEMENT navigation yields no elements (forEach and
 ;; repeat paths are applied to heterogeneous foci); every other error — an unknown %constant, type
