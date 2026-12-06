@@ -20,7 +20,13 @@
           ;; run-suite : suite.json path -> (values passed total failures)   a failure: (list title message)
           [run-suite (-> path-string? (values exact-nonnegative-integer?
                                               exact-nonnegative-integer?
-                                              list?))]))
+                                              list?))]
+          ;; judge-answer : test answer -> 'pass | failure-message   what ANY engine answered for a
+          ;; test of the suite, held to what the test expects: an answer is an error's message
+          ;; (a string), or the rows (each a hasheq of column -> JSON value) with the columns in
+          ;; the engine's order. Another implementation is scored by this (fhir-examples'
+          ;; compare/python), as this one is.
+          [judge-answer (-> hash? (or/c string? (cons/c (listof hash?) (listof symbol?))) (or/c 'pass string?))]))
 
 (define-runtime-path suite-dir "vendor/sql-on-fhir-tests")
 (define (suite-files)
@@ -55,30 +61,33 @@
     [(not (ok? vr)) (if expect-error? 'pass "view rejected by schema but no expectError")]
     [else
      (define view (ok-value vr))
-     (define rows-or-exn
-       (with-handlers ([exn:fail? (lambda (e) e)])
-         (map row->hash (eval-view view resources))))
-    (cond
-      [(exn? rows-or-exn) (if expect-error? 'pass (format "error: ~a" (exn-message rows-or-exn)))]
-      [expect-error? (format "expected an error but evaluated to ~a rows" (length rows-or-exn))]
-      [(hash-ref t 'expectColumns #f)
-       => (lambda (cols)
-            (if (equal? (map string->symbol cols) (view-columns view)) 'pass
-                (format "columns ~a != expected ~a" (view-columns view) cols)))]
-      [else
-       (define expected (map normalize-row (hash-ref t 'expect '())))
-       (define actual (map normalize-row rows-or-exn))
-       (if (multiset=? actual expected) 'pass
-           (format "rows mismatch\n    expected ~v\n    actual   ~v" expected actual))])]))
+     (judge-answer t (with-handlers ([exn:fail? exn-message])
+                       (cons (map row->hash (eval-view view resources)) (view-columns view))))]))
+
+(define (judge-answer t answer)
+  (define expect-error? (hash-ref t 'expectError #f))
+  (cond
+    [(string? answer) (if expect-error? 'pass (format "error: ~a" answer))]
+    [expect-error? (format "expected an error but evaluated to ~a rows" (length (car answer)))]
+    [(hash-ref t 'expectColumns #f)
+     => (lambda (cols)
+          (if (equal? (map string->symbol cols) (cdr answer)) 'pass
+              (format "columns ~a != expected ~a" (cdr answer) cols)))]
+    [else
+     (define expected (map normalize-row (hash-ref t 'expect '())))
+     (define actual (map normalize-row (car answer)))
+     (if (multiset=? actual expected) 'pass
+         (format "rows mismatch\n    expected ~v\n    actual   ~v" expected actual))]))
 
 (define (row->hash row) (for/hasheq ([kv (in-list row)]) (values (car kv) (cdr kv))))
 
-;; normalize-row : row hash -> canonical hash (JSON numbers unified; missing == null per spec)
+;; normalize-row : row hash -> canonical hash (missing == null per spec; a number is its value:
+;; JSON has one kind of number, so 5 and 5.0 are the same cell, as the suite's own JavaScript
+;; runner compares them)
 (define (normalize-row h)
   (for/hasheq ([(k v) (in-hash h)] #:unless (eq? v 'null)) (values k (norm v))))
 (define (norm v)
-  (cond [(and (number? v) (exact? v) (integer? v)) v]
-        [(number? v) (exact->inexact v)]
+  (cond [(number? v) (exact->inexact v)]
         [(list? v) (map norm v)]
         [else v]))
 

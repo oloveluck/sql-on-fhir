@@ -319,3 +319,11 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
   `%rowIndex` as externals. It was `fp-eval` over a `make-env` made for every cell. A view of six
   columns, a `forEachOrNull` and a `where` over 1,946 Observations, reading included: 32 -> 24 µs a
   resource. 144/144, every test as it was (1,593).
+
+- **The suite's judge, for any engine** (2026-12-06; fhir-examples' `compare/python`).
+  `tests/harness.rkt` exports `judge-answer : test answer -> 'pass | message` (an answer is an
+  error's message, or the rows with the columns in the engine's order): `run-test` is this engine
+  asked and then judged by it, and another implementation is scored by the same function
+  (fhir4ds: 144 of 144). A cell's number is compared by its value (`norm`: 5 and 5.0 are one JSON
+  number, as the suite's own JavaScript runner compares them); it told an exact integer from a
+  decimal, which failed fhir4ds on one test and no test of this engine. 144/144, 1,593 tests.
