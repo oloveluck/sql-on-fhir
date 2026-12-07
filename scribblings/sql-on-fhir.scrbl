@@ -198,8 +198,9 @@ The repository's @tt{LANGUAGE.md} is the definition of the language: every token
 what each part compiles to, and what it cannot say. Its examples are compiled by the package's
 tests. The grammar is also kept as an ANTLR 4 grammar file, @tt{parser/SqlOnFhir.g4}, for a tool
 that is not written in Racket (an editor's highlighter, a parser in another language); it is
-generated from the grammar the parser is built from, and the tests give it to ANTLR and compare
-what its lexer and parser answer with this package's own.
+generated from the published grammar, and the tests give it to ANTLR and compare what its lexer
+and parser answer with this package's own, which are written by hand for speed: the same tokens,
+the same nesting of rules, and a refused text refused at the same token.
 
 @section{Writing a view}
 

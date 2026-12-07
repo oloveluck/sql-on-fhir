@@ -3,7 +3,7 @@
 ;;; lexical.rkt — the lexical grammar of the SQL on FHIR source language: THE DEFINITION of its
 ;;; tokens, as data.
 ;;;
-;;; grammar.rkt (brag) defines how tokens make a statement; this module defines what a token is.
+;;; grammar.rkt (brag) publishes how tokens make a statement; this module defines what a token is.
 ;;; Each token is a regular expression, and a text is cut into tokens as ANTLR cuts one: at each
 ;;; place the rule that matches the LONGEST text wins, the EARLIER rule when two match the same
 ;;; text; the text a `skip` rule matches (white space, comments) is no token; a place where no rule

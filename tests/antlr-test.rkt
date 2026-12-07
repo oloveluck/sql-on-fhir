@@ -9,8 +9,9 @@
 ;;;   the tool reads the grammar with no error and no warning;
 ;;;   ANTLR's lexer gives, for every text of tests/grammar-corpus.rkt, the tokens parser/lexical.rkt
 ;;;     defines, and stops being able to at the same place;
-;;;   ANTLR's parser and the brag parser read the same texts and refuse the same texts, and where
-;;;     they read one, they nest the rules the same way.
+;;;   ANTLR's parser and the parser in use (parser/parse.rkt, written by hand) read the same texts
+;;;     and refuse the same texts; where they read one, they nest the rules the same way; where
+;;;     they refuse one, it is at the same token.
 ;;;
 ;;; tests/antlr/Check.java only runs the generated lexer and parser and prints; the comparing is here.
 
@@ -34,9 +35,10 @@
       (apply system*/exit-code program args)))
   (values code (string-join (filter (lambda (l) (not (regexp-match? #rx"^Picked up " l))) (string-split (get-output-string out) "\n")) "\n")))
 
-;; An Asked is what ANTLR said of one text: (asked lex-error syntax-errors tree tokens), the tokens
-;; as (list type start end)
-(struct asked (lex-error syntax-errors tree tokens))
+;; An Asked is what ANTLR said of one text: (asked lex-error syntax-errors refused-at tree tokens):
+;; refused-at the offset of the token its first syntax error is at, 'end, or #f; the tokens as
+;; (list type start end)
+(struct asked (lex-error syntax-errors refused-at tree tokens))
 
 ;; ask : (Listof string) -> (Listof Asked)   ANTLR's lexer and parser over the texts
 (define (ask texts)
@@ -59,11 +61,12 @@
        (define-values (code said) (run java "-cp" (format "~a:classes" jar) "Check" "texts" (number->string (length texts))))
        (check-equal? code 0 (if (> (string-length said) 2000) (substring said 0 2000) said))
        (for/list ([line (in-list (string-split said "\n"))])
-         (define m (regexp-match #px"^\\d+ (\\S+) (\\d+) (\\S*) \\|(.*)$" line))
+         (define m (regexp-match #px"^\\d+ (\\S+) (\\d+) (\\S+) (\\S*) \\|(.*)$" line))
          (asked (and (not (equal? (cadr m) "-")) (string->number (cadr m)))
                 (string->number (caddr m))
-                (cadddr m)
-                (for/list ([t (in-list (string-split (list-ref m 4)))])
+                (cond [(equal? (cadddr m) "-") #f] [(equal? (cadddr m) "end") 'end] [else (string->number (cadddr m))])
+                (list-ref m 4)
+                (for/list ([t (in-list (string-split (list-ref m 5)))])
                   (define parts (regexp-match #px"^(.*):(\\d+):(\\d+)$" t))
                   (list (cadr parts) (string->number (caddr parts)) (add1 (string->number (cadddr parts)))))))))
    (lambda () (delete-directory/files work))))
@@ -98,20 +101,29 @@
        (test-case "ANTLR's lexer gives the tokens the lexical rules define"
          (check-true same? (format "~s: ANTLR ~s, the rules ~s" text (antlr-tokens a) (reference text))))
        (if same? 1 0)))
-   (define-values (lexed read same-tree)
-     (for/fold ([lexed 0] [read 0] [same 0]) ([text (in-list texts)] [a (in-list answers)])
+   ;; refused-at : text -> an offset | 'end | #f   where the parser in use refuses the text
+   (define (refused-at text)
+     (define outcome (hand-outcome text))
+     (and (pair? outcome) (eq? (car outcome) 'refused)
+          (let ([reference (reference text)])
+            (if (= (cadr outcome) (length reference)) 'end (cadr (list-ref reference (cadr outcome)))))))
+   (define-values (lexed read same-tree same-place)
+     (for/fold ([lexed 0] [read 0] [same 0] [same-place 0]) ([text (in-list texts)] [a (in-list answers)])
        (cond
-         [(equal? (car (last (cons '("x") (reference text)))) "error") (values lexed read same)]
+         [(equal? (car (last (cons '("x") (reference text)))) "error") (values lexed read same same-place)]
          [else
-          (define ours (brag-skeleton text))
+          (define ours (hand-skeleton text))
           (define theirs (and (zero? (asked-syntax-errors a)) (asked-tree a)))
-          (test-case "ANTLR's parser and the brag parser read the same texts, the same way"
+          (define place (refused-at text))
+          (test-case "ANTLR's parser and the parser in use read the same texts the same way, and refuse the same texts at the same token"
             (check-equal? (and theirs #t) (and ours #t) (format "~s" text))
-            (when (and ours theirs) (check-equal? theirs ours (format "~s" text))))
-          (values (add1 lexed) (if ours (add1 read) read) (if (and ours (equal? ours theirs)) (add1 same) same))])))
-   (printf "  ANTLR: ~a texts, the same tokens on ~a; of the ~a that are tokens throughout, the brag parser reads ~a (ANTLR's nests the rules the same way in ~a) and refuses ~a\n"
-           (length texts) same-tokens lexed read same-tree (- lexed read))
+            (when (and ours theirs) (check-equal? theirs ours (format "~s" text)))
+            (check-equal? (asked-refused-at a) place (format "~s" text)))
+          (values (add1 lexed) (if ours (add1 read) read) (if (and ours (equal? ours theirs)) (add1 same) same)
+                  (if (and place (equal? place (asked-refused-at a))) (add1 same-place) same-place))])))
+   (printf "  ANTLR: ~a texts, the same tokens on ~a; of the ~a that are tokens throughout, the parser in use reads ~a (ANTLR's nests the rules the same way in ~a) and refuses ~a (ANTLR's at the same token in ~a)\n"
+           (length texts) same-tokens lexed read same-tree (- lexed read) same-place)
    ;; LANGUAGE.md, section 10, says these numbers
-   (check-equal? (list (length texts) same-tokens lexed read same-tree) '(8556 8556 7085 2147 2147))
+   (check-equal? (list (length texts) same-tokens lexed read same-tree (- lexed read) same-place) '(8556 8556 7085 2147 2147 4938 4938))
    (check-true (> lexed 6000))
    (check-true (> read 1800))])

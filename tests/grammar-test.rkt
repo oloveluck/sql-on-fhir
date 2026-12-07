@@ -1,11 +1,13 @@
 #lang racket/base
 
-;;; grammar-test.rkt — the grammar is ONE grammar, whichever way it is written.
+;;; grammar-test.rkt — the grammar is ONE grammar, whichever way it is written, and the parser
+;;; in use reads exactly it.
 ;;;
-;;; It is kept in three notations (parser/notation.rkt): brag (parser/grammar.rkt, which the
-;;; parser is built from), EBNF (LANGUAGE.md, section 4) and ANTLR 4 (parser/SqlOnFhir.g4); its
-;;; tokens are kept as data (parser/lexical.rkt), as the ANTLR file's lexer rules and as
-;;; LANGUAGE.md's section 3.4. Held here, with no tool beyond Racket:
+;;; What runs is written by hand, for speed: the tokenizer (parser/lexer.rkt) and the parser
+;;; (parser/parse.rkt). The grammar is PUBLISHED in three notations (parser/notation.rkt) — brag
+;;; (parser/grammar.rkt), EBNF (LANGUAGE.md, section 4) and ANTLR 4 (parser/SqlOnFhir.g4) — and
+;;; its tokens as data (parser/lexical.rkt), as the ANTLR file's lexer rules and as LANGUAGE.md's
+;;; section 3.4. Held here, with no tool beyond Racket:
 ;;;
 ;;;   1. each notation's reader undoes its writer — on the grammar itself, and on grammars and
 ;;;      token rules made at random, so that a transformation is known to lose nothing;
@@ -16,12 +18,14 @@
 ;;;      lexical.rkt's rules, and so are the lines LANGUAGE.md prints;
 ;;;   4. each is a transformation of each: from any one text the other two are written, and are
 ;;;      the kept ones;
-;;;   5. the brag grammar written from the ANTLR file, built as a parser, reads and refuses the
-;;;      same texts as the parser in use and nests the rules the same way;
-;;;   6. the tokenizer the parser uses (parser/lexer.rkt, written by hand: it keeps places and
-;;;      says what is wrong) gives lexical.rkt's tokens — over every text of
-;;;      tests/grammar-corpus.rkt, and over EVERY text of up to five characters of an alphabet
-;;;      that holds each kind of character the rules tell apart.
+;;;   5. THE PARSER IN USE IS THE PUBLISHED GRAMMAR'S: for every text of the corpus, and for
+;;;      every sequence of up to three tokens, the parser brag builds from parser/grammar.rkt
+;;;      gives the tree the hand-written parser gives, token for token, or refuses at the token
+;;;      it refuses at; and the brag grammar written from the ANTLR file, built as a parser,
+;;;      reads and refuses the same texts and nests the rules the same way;
+;;;   6. THE TOKENIZER IN USE IS THE PUBLISHED TOKENS': it gives lexical.rkt's tokens over every
+;;;      text of tests/grammar-corpus.rkt, and over EVERY text of up to five characters of an
+;;;      alphabet that holds each kind of character the rules tell apart.
 ;;;
 ;;; tests/antlr-test.rkt asks ANTLR itself, where the tool is at hand.
 
@@ -169,7 +173,42 @@
   (define held (member "CREATE           : 'CREATE' ;" (string-split antlr-text "\n")))
   (check-equal? held (lexer-rules-text)))
 
-;; ---- 5. the grammar written from the ANTLR file is the parser's ------------------------------------
+;; ---- 5. the parser in use is the published grammar's -------------------------------------------------
+(define (lexes? text) (not (eq? (car (last (cons '(x) (hand-tokens text)))) 'error)))
+(define (refused? outcome) (and (pair? outcome) (eq? (car outcome) 'refused)))
+
+(test-case "the hand-written parser and the parser brag builds from grammar.rkt: the same tree, token for token, or refused at the same token — the corpus"
+  (define texts (filter lexes? (append documented decompiled grown mutants token-soups char-soups)))
+  (define-values (read refused)
+    (for/fold ([read 0] [refused 0]) ([text (in-list texts)])
+      (define ours (hand-outcome text))
+      (define published (brag-outcome text))
+      (unless (equal? ours published)
+        (check-equal? (if (refused? ours) ours 'a-tree) (if (refused? published) published 'a-tree) text)
+        (check-equal? ours published text))
+      (if (refused? ours) (values read (add1 refused)) (values (add1 read) refused))))
+  (printf "  the parser in use and the published grammar's: ~a texts, the same tree on ~a, refused at the same token on ~a\n"
+          (length texts) read refused)
+  ;; LANGUAGE.md, section 10, says these numbers
+  (check-equal? (list (length texts) read refused) '(7085 2147 4938)))
+
+(test-case "the hand-written parser and the parser brag builds from grammar.rkt: every sequence of up to three tokens"
+  ;; one token of each kind: every keyword, every mark, and a word, a member, a number, a string,
+  ;; quoted text, a quoted name, a date literal, a symbol and `=`
+  (define kinds (append keywords '("(" ")" "[" "]" "{" "}" "," ":" ";") '("w" ".m" "1" "'s'" "\"q\"" "`b`" "@T10:00" "+" "=")))
+  (define-values (texts read)
+    (let each ([tokens '()] [left 3])
+      (define text (string-join (reverse tokens) " "))
+      (define ours (hand-outcome text))
+      (define published (brag-outcome text))
+      (unless (equal? ours published) (check-equal? ours published text))
+      (for/fold ([texts 1] [read (if (refused? ours) 0 1)]) ([k (in-list (if (zero? left) '() kinds))])
+        (define-values (more more-read) (each (cons k tokens) (sub1 left)))
+        (values (+ texts more) (+ read more-read)))))
+  (printf "  every sequence of up to three tokens of ~a kinds (~a texts): the same outcome (~a are statements)\n" (length kinds) texts read)
+  (check-equal? texts (for/sum ([n (in-range 0 4)]) (expt (length kinds) n)))
+  (check-equal? read 2 "nothing, and SELECT FROM <Resource>"))
+
 ;; parser-from : (Listof string) -> (text -> string | #f)   a brag parser built from rule lines, as a
 ;; function from a text to its skeleton (grammar-corpus.rkt), or #f where it refuses the tokens
 (define (parser-from lines)
@@ -182,14 +221,13 @@
     (define tree (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-to-datum (brag-tokens text))))
     (and tree (skeleton-of tree))))
 
-(test-case "the brag grammar written from SqlOnFhir.g4 is the parser in use: the same texts, the same nesting"
+(test-case "the brag grammar written from SqlOnFhir.g4, built as a parser, is the parser in use: the same texts, the same nesting"
   (define rebuilt (parser-from (write-brag from-antlr)))
-  (define (lexes? text) (not (eq? (car (last (cons '(x) (hand-tokens text)))) 'error)))
   (define (every n l) (for/list ([x (in-list l)] [i (in-naturals)] #:when (zero? (modulo i n))) x))
   (define texts (filter lexes? (append documented decompiled (every 6 grown) (every 6 mutants) (every 10 token-soups))))
   (define-values (read refused)
     (for/fold ([read 0] [refused 0]) ([text (in-list texts)])
-      (define ours (brag-skeleton text))
+      (define ours (hand-skeleton text))
       (check-equal? (rebuilt text) ours text)
       (if ours (values (add1 read) refused) (values read (add1 refused)))))
   (printf "  the parser rebuilt from the ANTLR file: ~a texts, ~a read with the rules nested as the parser in use nests them, ~a refused by both\n"
@@ -197,7 +235,7 @@
   (check-true (> read 400))
   (check-true (> refused 300)))
 
-;; ---- 6. the tokenizer gives the definition's tokens -------------------------------------------------
+;; ---- 6. the tokenizer in use gives the published tokens -------------------------------------------------
 (test-case "the hand-written tokenizer gives the tokens the lexical rules define: the corpus"
   (define groups (list (cons "documented" documented) (cons "decompiled" decompiled) (cons "grown" grown)
                        (cons "mutants" mutants) (cons "token soups" token-soups) (cons "character soups" char-soups)))
@@ -228,8 +266,8 @@
   (check-equal? count (for/sum ([n (in-range 0 6)]) (expt (length alphabet) n))))
 
 (test-case "what the grammar derives, the parser reads; a changed sentence is mostly refused"
-  (for ([text (in-list grown)]) (check-true (string? (brag-skeleton text)) text))
-  (for ([text (in-list decompiled)]) (check-true (string? (brag-skeleton text)) text))
-  (define read (count brag-skeleton mutants))
+  (for ([text (in-list grown)]) (check-true (string? (hand-skeleton text)) text))
+  (for ([text (in-list decompiled)]) (check-true (string? (hand-skeleton text)) text))
+  (define read (count hand-skeleton mutants))
   (printf "  sentences: ~a derived from the grammar, all read; ~a changed in one token, ~a still read\n" (length grown) (length mutants) read)
   (check-true (< read (quotient (length mutants) 2))))

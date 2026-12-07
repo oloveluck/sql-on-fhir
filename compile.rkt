@@ -2,7 +2,11 @@
 
 ;;; compile.rkt — the SQL on FHIR source language to ViewDefinitions (LANGUAGE.md, "What it means").
 ;;;
-;;;   text -> tokens (parser/lexer.rkt) -> tree (parser/grammar.rkt, brag) -> ViewDefinition JSON
+;;;   text -> tokens (parser/lexer.rkt) -> tree (parser/parse.rkt) -> ViewDefinition JSON
+;;;
+;;; Both steps before this module are written by hand. The grammar they read is published as a
+;;; brag grammar (parser/grammar.rkt), in LANGUAGE.md and as an ANTLR file (parser/SqlOnFhir.g4);
+;;; the tests hold those to the parser, and none of them is loaded to read a text.
 ;;;
 ;;; The ViewDefinition is the intermediate form: what the standard defines, what the engine runs
 ;;; and what other tools read. This module only translates, and checks what is its own to check —
@@ -11,18 +15,16 @@
 ;;; the IG's definition is definition.rkt's `read-view` (sof.rkt asks both).
 ;;;
 ;;; Data definitions.
-;;; A Tree is brag's tree for a rule, as a list: (rule-name part …), each part a Tree or a Tok
-;;;   (parser/lexer.rkt): the grammar's `/` parts are not in it.
+;;; A Tree is a rule's tree: (rule-name part …), each part a Tree or a Tok (parser/lexer.rkt); the
+;;;   tokens the grammar cuts (`/`) are not in it, so where a tree BEGINS is asked of the parser's
+;;;   table (`start-of`), not of its parts.
 ;;; A Compiled is (compiled view loc): a ViewDefinition as JSON and where its statement begins.
 ;;; A problem of the text is raised as an `exn:fail:diagnostic` (fhir/diagnostic) at its token.
 
 (require racket/contract racket/list racket/match racket/string
-         (prefix-in g: "parser/grammar.rkt")
-         "parser/lexer.rkt"
-         (only-in brag/support token)
+         "parser/lexer.rkt" "parser/parse.rkt"
          (only-in fhir/diagnostic diagnostic diagnostic? diagnostic-loc diagnostic-message loc loc? loc-position
-                  exn:fail:diagnostic exn:fail:diagnostic? exn:fail:diagnostic-diagnostic
-                  exn->diagnostic error-position)
+                  exn:fail:diagnostic exn:fail:diagnostic? exn:fail:diagnostic-diagnostic)
          (only-in fhirpath/parser/parse parse-fhirpath))
 
 (provide
@@ -41,36 +43,16 @@
 (struct compiled (view loc) #:transparent)
 
 ;; ---- text -> tree -------------------------------------------------------------------------------
-;; parse : text source -> (values Tree (Vectorof Tok))   raises a positioned parse diagnostic
+;; parse : text source -> (values Tree starts toks)   the text's tree, where each of its trees begins
+;; (parser/parse.rkt's Parsed); raises a positioned lex or parse diagnostic
 (define (parse text source)
   (define toks (tokenize text source))
-  (define by-position (for/hasheqv ([t (in-vector toks)]) (values (add1 (tok-start t)) t)))
-  (define (brag-tokens ts)
-    (for/list ([t (in-list ts)])
-      (token (tok-type t) (tok-text t) #:position (add1 (tok-start t)) #:line (tok-line t) #:column (tok-column t)
-             #:span (- (tok-end t) (tok-start t)))))
-  (define (thunk ts) (lambda () (if (null? ts) (void) (begin0 (car ts) (set! ts (cdr ts))))))
-  (define all (vector->list toks))
-  (define last-pos (and (pair? all) (add1 (tok-start (last all)))))
-  ;; the input ran out when a copy of the last token, put after it, moves the error onto the copy
-  (define (ran-out?)
-    (define l (last all))
-    (with-handlers ([exn:fail? (lambda (e) (let ([p (error-position e)]) (and p (> p last-pos))))])
-      (g:parse-to-datum (thunk (append (brag-tokens all)
-                                       (list (token (tok-type l) (tok-text l) #:position (+ last-pos 100000) #:line 1 #:column 0)))))
-      #f))
-  (define stx
-    (with-handlers ([(lambda (e) (and (exn:fail? e) (not (exn:fail:diagnostic? e))))
-                     (lambda (e)
-                       (define d (exn->diagnostic e 'sql-on-fhir #:source source #:last-position last-pos
-                                                  #:unit "statement" #:ran-out? ran-out?))
-                       (raise-problem (with-hint d toks)))])
-      (g:parse source (thunk (brag-tokens all)))))
-  (values (let walk ([s stx])
-            (cond [(syntax->list s) => (lambda (parts) (map walk parts))]
-                  [(symbol? (syntax-e s)) (syntax-e s)]
-                  [else (hash-ref by-position (syntax-position s))]))
-          toks))
+  (define answer (parse-tokens toks))
+  (cond
+    [(refused? answer)
+     (define-values (message at) (refusal-message toks answer))
+     (raise-problem (with-hint (diagnostic 'sql-on-fhir 'parse 'error message (tok-loc at)) toks))]
+    [else (values (parsed-tree answer) (parsed-starts answer) toks)]))
 
 ;; with-hint : diagnostic (Vectorof Tok) -> diagnostic   a parse error at a word that is a keyword in
 ;; lower case says so: the commonest mistake of someone who knows SQL
@@ -108,20 +90,19 @@
   (cond [(tok? tree) (list tree)]
         [(pair? tree) (append-map leaves (cdr tree))]
         [else '()]))
-(define (first-tok tree) (car (leaves tree)))
+
+;; current-starts : the parser's table for the text being compiled (Tree -> its first Tok)
+(define current-starts (make-parameter #f))
+;; start-of : Tree -> Tok   the token the tree begins at, cut or kept
+(define (start-of tree) (hash-ref (current-starts) tree))
 
 ;; ---- tree -> ViewDefinitions --------------------------------------------------------------------
 (define (compile-sof text [source #f])
   (parameterize ([current-source (cond [(path? source) (path->string source)] [else source])])
-    (define-values (tree toks) (parse text (current-source)))
-    (for/list ([v (in-list (cdr tree))])
-      (compiled (view-of v toks) (tok-loc (statement-start toks (first-tok v)))))))
-
-;; statement-start : toks Tok -> Tok   the first token of the statement the token is in (the one
-;; after the `;` before it, or the text's first)
-(define (statement-start toks t)
-  (let loop ([i (tok-index t)])
-    (if (or (zero? i) (equal? (tok-type (vector-ref toks (sub1 i))) ";")) (vector-ref toks i) (loop (sub1 i)))))
+    (define-values (tree starts toks) (parse text (current-source)))
+    (parameterize ([current-starts starts])
+      (for/list ([v (in-list (cdr tree))])
+        (compiled (view-of v toks) (tok-loc (start-of v)))))))
 
 (define (sof->views text [source #f]) (map compiled-view (compile-sof text source)))
 
@@ -254,7 +235,7 @@
          (loop more (cons (hasheq 'column (map (lambda (c) (column-of c toks)) run)) selects))]
         [(eq? (caar rest) 'nested) (loop (cdr rest) (cons (select-of (cadar rest) toks) selects))]
         [(pair? (cdr rest))
-         (problem (first-tok (cadr rest))
+         (problem (start-of (cadr rest))
                   "a UNION ALL group comes last in its SELECT: write what follows before it, or wrap the group as (SELECT (… UNION ALL …))")]
         [else (values (reverse selects) (map (lambda (s) (select-of s toks)) (cdar rest)))])))
   (values (map (lambda (c) (column-of c toks)) own) selects unions))
@@ -285,7 +266,7 @@
   (define column-name
     (cond [name (name-of name)]
           [(match path [(list 'path (list 'ptok (? tok? t))) (eq? (tok-type t) 'WORD)] [_ #f]) text]
-          [else (problem (first-tok path) "this column needs a name: write `~a AS <name>`" text)]))
+          [else (problem (start-of path) "this column needs a name: write `~a AS <name>`" text)]))
   (for/fold ([c (hasheq 'path text 'name column-name)]) ([o (in-list rest)] #:unless (eq? (car o) 'name))
     (define-values (key value)
       (match o
@@ -301,7 +282,7 @@
         [(list 'description t) (values 'description (text-of t))]
         [(list 'tag n v) (values 'tag (append (hash-ref c 'tag '()) (list (hasheq 'name (text-of n) 'value (text-of v)))))]))
     (when (and (hash-has-key? c key) (not (eq? key 'tag)))
-      (problem (first-tok o) "this column says its ~a twice" (if (eq? key 'collection) "COLLECTION" (string-upcase (symbol->string key)))))
+      (problem (start-of o) "this column says its ~a twice" (if (eq? key 'collection) "COLLECTION" (string-upcase (symbol->string key)))))
     (hash-set c key value)))
 
 ;; condition-of : (condition path [description]) toks -> a where
@@ -408,5 +389,8 @@
                 "1:21: `resource` is not written in WITH (…): the statement itself says it (FROM <Resource>)")
   (check-equal? (refusal "CREATE VIEW v WITH (status = active) AS SELECT id FROM Patient")
                 "1:30: `active` is no value: a string is written in quotes ('active'); true, false and null are the bare words")
-  (check-equal? (refusal "SELECT id TYPE id TYPE string FROM Patient") "1:24: this column says its TYPE twice")
+  (check-equal? (refusal "SELECT id TYPE id TYPE string FROM Patient") "1:19: this column says its TYPE twice")
+  ;; a problem said at a select that holds no token the tree keeps
+  (check-equal? (refusal "SELECT (SELECT UNION ALL SELECT), (SELECT) FROM Patient")
+                "1:35: a UNION ALL group comes last in its SELECT: write what follows before it, or wrap the group as (SELECT (… UNION ALL …))")
   (check-equal? (refusal "SELECT id FROM Patient.name") "1:23: unexpected member `.name`"))

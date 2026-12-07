@@ -3,7 +3,8 @@
 ;;; notation.rkt — one grammar, written three ways, and each way read back.
 ;;;
 ;;; The language's grammar is kept in three notations:
-;;;   brag      parser/grammar.rkt, which the parser is built from
+;;;   brag      parser/grammar.rkt, which a parser can be built from (the tests build it and hold
+;;;             the hand-written parser in use, parse.rkt, to it)
 ;;;   EBNF      LANGUAGE.md, section 4: the same rules as a person reads them (brag's notation
 ;;;             without its `/` cuts)
 ;;;   ANTLR 4   parser/SqlOnFhir.g4, for tools that are not written in Racket
@@ -14,7 +15,7 @@
 ;;;
 ;;; The one thing a notation says that the others cannot is brag's cut, `/`: a token the text
 ;;; must hold and the parse tree leaves out. A cut changes no sentence of the language, only the
-;;; tree compile.rkt is handed; `uncut` drops them, and equality between notations is of the
+;;; tree (the one parse.rkt makes and compile.rkt is handed); `uncut` drops them, and equality between notations is of the
 ;;; uncut grammars.
 ;;;
 ;;; Data definitions.

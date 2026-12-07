@@ -12,24 +12,27 @@
 ;;;   char-soups   pieces of tokens in no order (what a lexer is asked, not a parser)
 ;;;
 ;;; The answers:
-;;;   hand-tokens      the tokenizer the parser uses (parser/lexer.rkt)
+;;;   hand-tokens      the tokenizer in use (parser/lexer.rkt)
 ;;;   (reference-tokens is parser/lexical.rkt's own)
-;;;   brag-skeleton    the brag parser's tree as the rules' names, nested, or #f where it refuses
+;;;   hand-outcome     the parser in use (parser/parse.rkt): its tree, or where it refuses
+;;;   brag-outcome     the same asked of the parser brag builds from parser/grammar.rkt
+;;;   hand-skeleton, brag-skeleton   a tree as the rules' names, nested, or #f where refused
 
 (require racket/list racket/string racket/file racket/runtime-path json
          (prefix-in g: "../parser/grammar.rkt")
          (only-in brag/support token)
          (only-in fhir/package read-package)
-         (only-in fhir/diagnostic exn:fail:diagnostic? exn:fail:diagnostic-diagnostic diagnostic-loc loc-position)
+         (only-in fhir/diagnostic exn:fail:diagnostic? exn:fail:diagnostic-diagnostic diagnostic-loc loc-position
+                  error-position)
          (only-in sql-on-fhir/target ig-package)
          (only-in "harness.rkt" suite-files)
-         "../parser/lexer.rkt"
+         "../parser/lexer.rkt" "../parser/parse.rkt"
          (only-in "../parser/antlr.rkt" brag-grammar)
          (only-in "../parser/notation.rkt" prod-name prod-expr uncut camel)
          (only-in "../decompile.rkt" view->sof))
 
 (provide documented decompiled grown mutants token-soups char-soups
-         hand-tokens brag-skeleton skeleton-of brag-tokens)
+         hand-tokens hand-outcome brag-outcome hand-skeleton brag-skeleton skeleton-of brag-tokens)
 
 (define-runtime-path document "../LANGUAGE.md")
 
@@ -60,8 +63,50 @@
                  (apply string-append (for/list ([c (in-list (cdr tree))] #:when (pair? c)) (skeleton-of c)))
                  ")"))
 
-;; brag-skeleton : text -> string | #f   the text's parse by parser/grammar.rkt as a skeleton; #f
-;; where the grammar refuses the tokens. The text must lex.
+;; An Outcome is what a parser says of a text that lexes: its Tree (parser/parse.rkt: the rules'
+;; names nested, each token a Tok), or (list 'refused k) — k the index of the token it cannot
+;; take, the number of tokens when the text ends where more is needed.
+
+;; hand-outcome : text -> Outcome   the parser in use
+(define (hand-outcome text)
+  (define answer (parse-tokens (tokenize text)))
+  (if (refused? answer) (list 'refused (refused-at answer)) (parsed-tree answer)))
+
+;; brag-outcome : text -> Outcome   the parser brag builds from parser/grammar.rkt. Its tree is
+;; syntax: a rule's name stays, a token is found again by its place. Its error names a place: the
+;; token there is the one refused — unless it is the last and a copy of it put after it moves the
+;; error onto the copy, which is how brag says that the text ran out.
+(define (brag-outcome text)
+  (define toks (tokenize text))
+  (define all (vector->list toks))
+  (define by-position (for/hasheqv ([t (in-list all)]) (values (add1 (tok-start t)) t)))
+  (define (placed ts)
+    (for/list ([t (in-list ts)])
+      (token (tok-type t) (tok-text t) #:position (add1 (tok-start t)) #:line (tok-line t) #:column (tok-column t)
+             #:span (- (tok-end t) (tok-start t)))))
+  (define (thunk ts) (lambda () (if (null? ts) (void) (begin0 (car ts) (set! ts (cdr ts))))))
+  (define last-position (and (pair? all) (add1 (tok-start (last all)))))
+  (define (ran-out?)
+    (define l (last all))
+    (with-handlers ([exn:fail? (lambda (e) (let ([p (error-position e)]) (and p (> p last-position))))])
+      (g:parse-to-datum (thunk (append (placed all) (list (token (tok-type l) (tok-text l) #:position (+ last-position 100000) #:line 1 #:column 0)))))
+      #f))
+  (with-handlers ([exn:fail?
+                   (lambda (e)
+                     (define position (error-position e))
+                     (list 'refused (if (and (eqv? position last-position) (ran-out?))
+                                        (length all)
+                                        (tok-index (hash-ref by-position position)))))])
+    (let walk ([s (g:parse (thunk (placed all)))])
+      (cond [(syntax->list s) => (lambda (parts) (map walk parts))]
+            [(symbol? (syntax-e s)) (syntax-e s)]
+            [else (hash-ref by-position (syntax-position s))]))))
+
+;; hand-skeleton, brag-skeleton : text -> string | #f   the text's parse as a skeleton; #f where
+;; the parser refuses the tokens. The text must lex.
+(define (hand-skeleton text)
+  (define answer (parse-tokens (tokenize text)))
+  (and (parsed? answer) (skeleton-of (parsed-tree answer))))
 (define (brag-skeleton text)
   (define tree (with-handlers ([exn:fail? (lambda (_) #f)]) (g:parse-to-datum (brag-tokens text))))
   (and tree (skeleton-of tree)))

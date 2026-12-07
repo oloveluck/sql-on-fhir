@@ -17,7 +17,8 @@ patients.sof  --compile-->  ViewDefinition (JSON)  --run-->  rows
 **Its standing.** The language is this package's own. The standard has no text form, and nothing
 here changes what a ViewDefinition is or means: a statement means exactly the ViewDefinition it
 compiles to, and that resource is held to the standard's definition of one. This document is the
-definition of the language: the grammar in section 4 is the grammar the parser is built from, and
+definition of the language: the grammar in section 4 is the grammar the parser reads (the tests
+hold the parser to it, text by text), and
 every example below is compiled by the package's tests and compared with the JSON beside it
 (section 10 says how the document is held).
 
@@ -177,8 +178,10 @@ fragment COMMENT_TEXT     : (~[*] | '*'+ ~[*/])* ;
 
 ## 4. Grammar
 
-This is the grammar the parser is generated from (`parser/grammar.rkt`, a
-[brag](https://docs.racket-lang.org/brag/) grammar). Names in capitals are tokens: the keywords,
+This is the grammar of the language, as `parser/grammar.rkt` publishes it (a
+[brag](https://docs.racket-lang.org/brag/) grammar). The parser that runs is written by hand, a
+function to a rule (`parser/parse.rkt`), and is held to this grammar (section 10). Names in
+capitals are tokens: the keywords,
 and `WORD`, `MEMBER`, `NUMBER`, `STRING`, `QUOTED` (quoted text), `BACKTICK` (a quoted name),
 `ATLIT` (a date literal), `SYMBOL` and `EQ` (`=`). `[x]` is optional, `x*` any number, `x+` one or
 more, `|` a choice.
@@ -709,13 +712,16 @@ sql-on-fhir decompile patients.view.json          # a ViewDefinition as source t
 **From Racket.** `(require sql-on-fhir)`: `sof->views` (text to ViewDefinitions), `read-sof` (the
 same, each checked as a view, with where it begins), `view->sof` and `views->sof` (back to text).
 
-**How the grammar is held.** The language has ONE grammar, written three ways — the brag grammar
-the parser is built from (`parser/grammar.rkt`), the rules of section 4, and the ANTLR file
-(`parser/SqlOnFhir.g4`) — and one definition of its tokens, written as data
-(`parser/lexical.rkt`), as the rules of section 3.4 and as the ANTLR file's lexer rules. They are
-transformations of one another, and that is checked, not assumed. `parser/notation.rkt` has one
-abstract form of a grammar and, for each notation, a reader and a writer; `parser/lexical.rkt`
-writes a token's rule in ANTLR's notation and reads it back. `tests/grammar-test.rkt` fails when:
+**How the grammar is held.** What reads a text is written by hand, for speed: a tokenizer
+(`parser/lexer.rkt`) and a recursive-descent parser with one function to a rule
+(`parser/parse.rkt`). The grammar is PUBLISHED three ways — as a brag grammar
+(`parser/grammar.rkt`), as the rules of section 4, and as an ANTLR file (`parser/SqlOnFhir.g4`)
+— and its tokens as data (`parser/lexical.rkt`), as the rules of section 3.4 and as the ANTLR
+file's lexer rules. None of the published forms is loaded to read a text; each is shown to be
+the same grammar as the others and the grammar the hand-written code reads. That is checked,
+not assumed. `parser/notation.rkt` has one abstract form of a grammar and, for each notation, a
+reader and a writer; `parser/lexical.rkt` writes a token's rule in ANTLR's notation and reads it
+back. `tests/grammar-test.rkt` fails when:
 
 - a reader does not undo its writer — on this grammar and its tokens, on 2,000 grammars made
   at random, or on 2,000 token rules made at random;
@@ -725,21 +731,25 @@ writes a token's rule in ANTLR's notation and reads it back. `tests/grammar-test
   text must hold and the parse tree leaves out), which changes no sentence of the language; the
   grammars are compared without cuts;
 - the other two texts, written from any one of the three, are not the kept ones;
+- the parser in use and the parser brag builds from `parser/grammar.rkt` differ on a text: one
+  reads it and the other does not, their trees are not the same token for token, or they
+  refuse it at different tokens — for any of the 7,085 texts below that are tokens throughout
+  (2,147 are read, 4,938 refused), or for ANY sequence of up to three tokens, one token of each
+  of the 37 kinds (52,060 texts);
 - the brag grammar written FROM the ANTLR file, built as a parser, reads or refuses a text
   the parser in use does not, or nests the rules another way (1,000 texts);
-- the tokenizer the parser uses (written by hand: it also keeps each token's place and says
-  what is wrong) gives other tokens than the lexical rules define, or finds text that is no
-  token at another place — for any of 8,556 texts (this document's statements, the standard's
-  views as section 7 writes them, 1,500 sentences derived at random from the grammar's own
-  rules, each of those with one token removed, doubled, moved or replaced, and tokens and pieces
-  of tokens in no order), or for ANY text of up to five characters of an alphabet holding each
-  kind of character the rules tell apart (813,616 texts).
+- the tokenizer in use gives other tokens than the lexical rules define, or finds text that is
+  no token at another place — for any of 8,556 texts (this document's statements, the
+  standard's views as section 7 writes them, 1,500 sentences derived at random from the
+  grammar's own rules, each of those with one token removed, doubled, moved or replaced, and
+  tokens and pieces of tokens in no order), or for ANY text of up to five characters of an
+  alphabet holding each kind of character the rules tell apart (813,616 texts).
 
 `tests/antlr-test.rkt` gives the grammar file to ANTLR 4.13.2 itself (where the tool is at hand:
 it is not needed to use this package): the tool reads it with no error and no warning; the lexer
 it generates gives the same tokens for each of the 8,556 texts; and of the 7,085 that are tokens
-throughout, the parser it generates and the brag parser both read 2,147, nesting the rules the
-same way in each, and both refuse 4,938.
+throughout, the parser it generates and the parser in use both read 2,147, nesting the rules the
+same way in each, and both refuse 4,938, each at the same token.
 
 **How this document is held.** `tests/language-test.rkt` fails when:
 

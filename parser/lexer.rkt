@@ -32,8 +32,9 @@
 ;; constant of that name: `code.TYPE`, `%NULL`); neither is one inside quotes.
 ;;
 ;; What a token is, is DEFINED in lexical.rkt (regular expressions as data, read as ANTLR reads
-;; lexer rules); this module is the tokenizer the parser uses — it also keeps places and gaps and
-;; says what is wrong — and tests/grammar-test.rkt holds it to that definition.
+;; lexer rules); this module is the tokenizer that runs (parse.rkt reads its tokens) — it also
+;; keeps places and gaps and says what is wrong — and tests/grammar-test.rkt holds it to that
+;; definition.
 (define keywords
   '("CREATE" "VIEW" "WITH" "AS" "DECLARE" "SELECT" "FROM" "REPEAT" "OR" "NULL" "UNION" "ALL"
     "WHERE" "AND" "TYPE" "COLLECTION" "NOT" "DESCRIPTION" "TAG"))

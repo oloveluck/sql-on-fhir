@@ -116,13 +116,49 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
     in it fail five of the tests. The corpus generator (`sentence`) walks the Grammar now, so
     the corpus's numbers moved (ANTLR: 8,556 texts, 7,085 tokens throughout, 2,147 read, 4,938
     refused). Still by test and not by construction: the hand tokenizer (it carries places,
-    gaps and the wording of errors).
+    gaps and the wording of errors) — and, since the next entry, the hand parser, by the
+    owner's decision: what runs is written by hand, what is published is shown equal to it.
+
+  - **The parser that runs is written by hand; brag and ANTLR publish the grammar** (2026-12-07,
+    later still; the owner: "I want the actual parse to be based on the hand written one for
+    performance. Antlr and brag are means as ways to publish the grammar and should be shown as
+    equivalent to the faster parser"). `parser/parse.rkt` (`parse-tokens`: tokens -> a Parsed |
+    a Refused; `refusal-message`) is recursive descent, one function to a rule, each headed by
+    the rule as grammar.rkt writes it; the grammar needs one token to choose and in three places
+    two, so it never goes back, and the token it refuses is the first no statement could hold
+    there. Its tree is the tree brag makes (cut tokens out, groups spliced), so compile.rkt's
+    reading of it did not change; beside the tree it answers `starts` (each tree's first token,
+    a cut one too: `start-of` in compile.rkt). compile.rkt no longer requires grammar.rkt or
+    brag: grammar.rkt is loaded by the tests alone (it stays a `#lang brag` module, so `brag-lib`
+    stays a dependency). The messages are the ones brag's errors were turned into (`unexpected
+    word `x``, `the statement ends after `FROM``).
+    - **Held** (`tests/grammar-test.rkt` law 5, `tests/grammar-corpus.rkt` `hand-outcome`,
+      `brag-outcome`): the parser brag builds from grammar.rkt gives the same tree, token for
+      token (Toks at the leaves), or refuses at the same token (the end of the text counted as
+      one) — over the corpus's 7,085 texts that are tokens throughout (2,147 read, 4,938
+      refused) and over EVERY sequence of up to three tokens of the 37 kinds (52,060 texts). They
+      agreed at the first run; two slips planted in parse.rkt (a select's items not ended by
+      UNION, a tag's parts swapped) fail three tests. `tests/antlr-test.rkt` compares ANTLR's
+      parser with the parser in use (it was brag's), and now also WHERE each refuses
+      (`tests/antlr/Check.java` prints the first syntax error's token): the same token on all
+      4,938.
+    - **Measured** (one machine): the document's and the suite's 166 statements (5,832 tokens),
+      tokens to tree: 2.7 ms by hand, about 346 ms by brag (the tokenizer: 4.2 ms); `compile-sof`
+      over the 5,556 corpus texts that lex 8.0 s -> 0.47 s. Loading `sql-on-fhir/compile` is the
+      same 250 ms either way (fhirpath's parser is most of it): the gain is per statement.
+    - **Found by it**: a problem said of a select that keeps no token (`(SELECT UNION ALL
+      SELECT), (SELECT)`: brag's cuts leave `(select)` empty) crashed with `car` of nothing —
+      47 of the corpus's texts; it is said at the `(` now. A column that says an option twice is
+      said at the option's keyword (it was the token after it).
+    - A change to the language is now made twice, in parse.rkt and in grammar.rkt (then
+      `racket parser/antlr.rkt` and LANGUAGE.md's block); the tests fail until all agree.
 
 - **Start at `features.rkt`** (2026-11-24; `raco sql-on-fhir features [<table>] [--json]` prints it).
   The owner: "It should be easier to see from the code all of the available features operations and
   things I can do in sql on fhir." It was not: the list was prose in two header comments and
   otherwise the clauses of `compile-select`, `rewrite-sof`, a `match` on the format and `input in
-  "…"` calls. Now ONE table of 113 rows in twelve tables — a ViewDefinition's elements (`view`),
+  "…"` calls. Now ONE table of 113 rows (116 since the grammar work) in twelve tables — a
+  ViewDefinition's elements (`view`),
   what a path may call (`path`), each parameter the two operations take and answer (`sql-run`,
   `sql-run-answers`, `sql-export`, `sql-export-answers`), `refusals`, `warnings`, the command line
   (`run`), `racket`, `workspace`, `not-done`. A Feature is (area names state where suite what):

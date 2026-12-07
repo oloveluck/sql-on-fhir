@@ -1,14 +1,19 @@
 #lang brag
 
-; grammar.rkt — the grammar of the SQL on FHIR source language. THIS FILE IS THE DEFINITION:
-; LANGUAGE.md prints these rules (tests/language-test.rkt holds the two to the same text) and
-; says what each means; parser/lexer.rkt makes the tokens; compile.rkt reads the tree.
+; grammar.rkt — the grammar of the SQL on FHIR source language, PUBLISHED as a brag grammar.
+;
+; It is not what reads a statement: parser/parse.rkt is, written by hand for speed, a function to
+; a rule below. This file says what that parser reads, in a form a tool can run: the tests build
+; the parser brag makes from it and hold the two to the same tree, token for token, and to the
+; same refused token (tests/grammar-test.rkt). LANGUAGE.md prints these rules
+; (tests/language-test.rkt holds the two to the same text) and says what each means.
 ;
 ; Upper-case names are tokens: the keywords, and WORD MEMBER NUMBER STRING QUOTED BACKTICK ATLIT
 ; SYMBOL EQ (lexical.rkt defines each; SqlOnFhir.g4 is this grammar and those tokens for ANTLR).
 ; This file, LANGUAGE.md's section 4 and SqlOnFhir.g4 are one grammar in three notations
-; (notation.rkt reads and writes each; tests/grammar-test.rkt holds them equal): after a change
-; here, `racket parser/antlr.rkt` and the document's block.
+; (notation.rkt reads and writes each; tests/grammar-test.rkt holds them equal). A change to the
+; language is a change to parse.rkt AND here; then `racket parser/antlr.rkt` and the document's
+; block.
 ; A `/` before a token drops it from the tree (it is still required in the text).
 
 sof-file    : (view /";")* [view]

@@ -2,7 +2,8 @@
 // file <dir>/<n>.sof (n from 0) it runs the lexer and the parser ANTLR generated from
 // parser/SqlOnFhir.g4 and prints one line,
 //
-//   <n> <offset of the first text no lexer rule matches, or -> <the parser's syntax errors> <tree> | <tokens>
+//   <n> <offset of the first text no lexer rule matches, or -> <the parser's syntax errors>
+//       <where its first one is: the offending token's offset, `end` at the end of the text, or -> <tree> | <tokens>
 //
 // the tree as the rules' names nested as the parse nests them, each token as TYPE:start:stop
 // (offsets in characters; a mark by its own text). The Racket test compares.
@@ -14,6 +15,7 @@ import org.antlr.v4.runtime.tree.*;
 
 public class Check {
   static int firstLexError;
+  static String firstSyntaxError;
 
   static void tree(ParseTree t, Parser p, StringBuilder out) {
     if (t instanceof ParserRuleContext) {
@@ -40,9 +42,18 @@ public class Check {
       CommonTokenStream tokens = new CommonTokenStream(lexer);
       SqlOnFhirParser parser = new SqlOnFhirParser(tokens);
       parser.removeErrorListeners();
+      firstSyntaxError = "-";
+      parser.addErrorListener(new BaseErrorListener() {
+        @Override public void syntaxError(Recognizer<?, ?> r, Object symbol, int line, int column, String message, RecognitionException e) {
+          if (firstSyntaxError.equals("-")) {
+            Token k = (Token) symbol;
+            firstSyntaxError = k.getType() == Token.EOF ? "end" : Integer.toString(k.getStartIndex());
+          }
+        }
+      });
       ParseTree t = parser.sofFile();
       out.append(n).append(' ').append(firstLexError < 0 ? "-" : Integer.toString(firstLexError)).append(' ')
-         .append(parser.getNumberOfSyntaxErrors()).append(' ');
+         .append(parser.getNumberOfSyntaxErrors()).append(' ').append(firstSyntaxError).append(' ');
       tree(t, parser, out);
       out.append(" |");
       Vocabulary names = lexer.getVocabulary();
