@@ -21,7 +21,8 @@ definition of the language: the grammar in section 4 is the grammar the parser i
 every example below is compiled by the package's tests and compared with the JSON beside it
 (section 10 says how the document is held).
 
-Language version 1 (2026-11-24). It compiles to ViewDefinitions of SQL on FHIR 3.0.0-ballot.
+Language version 1 (2026-11-24; the tokens defined formally and the grammar given for ANTLR as
+well on 2026-12-07). It compiles to ViewDefinitions of SQL on FHIR 3.0.0-ballot.
 
 ## 1. An example
 
@@ -88,16 +89,18 @@ CREATE VIEW WITH AS DECLARE SELECT FROM REPEAT OR NULL UNION ALL WHERE AND TYPE 
 NOT DESCRIPTION TAG
 ```
 
-A keyword is one of these words written in capitals, standing by itself. The same letters are an
-ordinary word when they directly follow a `.` or a `%` (`code.TYPE`, `%NULL`: an element and a
-constant of that name), and are no token at all inside quotes. A keyword cannot be part of a bare
-path (section 6.3 says how such a path is written).
+A keyword is one of these words written in capitals, standing by itself. The same letters are no
+keyword when they directly follow a `.` or a `%` (`code.TYPE`, `%NULL`: an element and a constant
+of that name) — the mark and the word are then one token, a *member* — and are no token at all
+inside quotes. A keyword cannot be part of a bare path (section 6.3 says how such a path is
+written).
 
 ### 3.3 Words, numbers and literals
 
 | token | written | examples |
 |---|---|---|
 | word | a letter or `_`, then letters, digits and `_`; not a keyword | `gender`, `Patient`, `birth_date` |
+| member | `.` or `%` and, directly after it, a word (which may spell a keyword) | `.family`, `.TYPE`, `%NULL` |
 | number | digits, optionally a fraction, optionally an exponent | `3`, `1.50`, `2e-3` |
 | string | between single quotes | `'final'`, `'it\'s'` |
 | quoted name | between backticks | `` `TYPE` ``, `` `first name` `` |
@@ -118,20 +121,75 @@ written (a column called `TYPE`).
 `\\` a backslash, and every other character, a backslash included, stands for itself. Among the
 values of `WITH (…)` quoted text is a string, with a string's escapes.
 
+### 3.4 The tokens, formally
+
+The sections above say the tokens in words; this is their definition (`parser/lexical.rkt`,
+printed here in ANTLR's notation for lexer rules, which is also how `parser/SqlOnFhir.g4` has
+them). At each place in the text the token is the longest text a rule matches; when two rules
+match the same text, the rule written first (so `SELECT` is the keyword and `select` a word). A
+rule marked `skip` matches text that is no token. Text no rule matches is an error, and so is
+text only `UNCLOSED_COMMENT` matches: a `/*` with no `*/` after it is a comment that does not
+end, not a `/` and a `*`. The punctuation `( ) [ ] { } , : ;` is nine tokens, each its own text.
+`fragment` rules are names for parts of other rules; `~[…]` is any character but those, `.` any
+character.
+
+```antlr
+CREATE           : 'CREATE' ;
+VIEW             : 'VIEW' ;
+WITH             : 'WITH' ;
+AS               : 'AS' ;
+DECLARE          : 'DECLARE' ;
+SELECT           : 'SELECT' ;
+FROM             : 'FROM' ;
+REPEAT           : 'REPEAT' ;
+OR               : 'OR' ;
+NULL             : 'NULL' ;
+UNION            : 'UNION' ;
+ALL              : 'ALL' ;
+WHERE            : 'WHERE' ;
+AND              : 'AND' ;
+TYPE             : 'TYPE' ;
+COLLECTION       : 'COLLECTION' ;
+NOT              : 'NOT' ;
+DESCRIPTION      : 'DESCRIPTION' ;
+TAG              : 'TAG' ;
+
+WORD             : NAME ;
+MEMBER           : [.%] NAME ;
+NUMBER           : DIGIT+ ('.' DIGIT+)? ([eE] [+\-]? DIGIT+)? ;
+STRING           : '\'' ('\\' . | ~['\\])* '\'' ;
+QUOTED           : '"' ('\\' . | ~["\\])* '"' ;
+BACKTICK         : '`' ('\\' . | ~[`\\])* '`' ;
+ATLIT            : '@' [0-9T] [0-9T:.+\-Z]* ;
+EQ               : '=' ;
+SYMBOL           : [.+\-*/|&~!<>$%^?] ;
+
+WS               : [\p{White_Space}]+ -> skip ;
+LINE_COMMENT     : ('--' | '//') ~[\n]* -> skip ;
+BLOCK_COMMENT    : '/*' COMMENT_TEXT '*'+ '/' -> skip ;
+UNCLOSED_COMMENT : '/*' COMMENT_TEXT '*'* ;
+
+fragment DIGIT            : [0-9] ;
+fragment LETTER           : [A-Za-z_] ;
+fragment NAME             : LETTER (LETTER | DIGIT)* ;
+fragment COMMENT_TEXT     : (~[*] | '*'+ ~[*/])* ;
+```
+
 ## 4. Grammar
 
-This is the grammar the parser is generated from (`parser/grammar.rkt`). Names in capitals are
-tokens: the keywords, and `WORD`, `NUMBER`, `STRING`, `QUOTED` (quoted text), `BACKTICK` (a quoted
-name), `ATLIT` (a date literal), `SYMBOL` and `EQ` (`=`). `[x]` is optional, `x*` any number,
-`x+` one or more, `|` a choice.
+This is the grammar the parser is generated from (`parser/grammar.rkt`, a
+[brag](https://docs.racket-lang.org/brag/) grammar). Names in capitals are tokens: the keywords,
+and `WORD`, `MEMBER`, `NUMBER`, `STRING`, `QUOTED` (quoted text), `BACKTICK` (a quoted name),
+`ATLIT` (a date literal), `SYMBOL` and `EQ` (`=`). `[x]` is optional, `x*` any number, `x+` one or
+more, `|` a choice.
 
 ```ebnf
 sof-file    : (view ";")* [view]
 view        : [header] [declare] query
-header      : CREATE VIEW [name] [options] AS
+header      : CREATE VIEW [name] [elements] AS
 name        : WORD | BACKTICK
-options     : WITH "(" option ("," option)* ")"
-option      : WORD EQ value
+elements    : WITH "(" element ("," element)* ")"
+element     : WORD EQ value
 value       : STRING | QUOTED | NUMBER | SYMBOL NUMBER | WORD | array | object
 array       : "[" [value ("," value)*] "]"
 object      : "{" [member ("," member)*] "}"
@@ -151,23 +209,31 @@ source      : FROM each | FROM REPEAT repeat
 each        : path [OR NULL]
 repeat      : path ("," path)*
 column      : path [AS name] (type | collection | description | tag)*
-type        : TYPE (WORD (SYMBOL WORD)* | STRING)
+type        : TYPE (WORD MEMBER* | STRING)
 collection  : [NOT] COLLECTION
 description : DESCRIPTION STRING
 tag         : TAG STRING EQ STRING
 path        : ptok+ | QUOTED
-ptok        : WORD | NUMBER | STRING | BACKTICK | ATLIT | SYMBOL | EQ | group
+ptok        : WORD | MEMBER | NUMBER | STRING | BACKTICK | ATLIT | SYMBOL | EQ | group
 group       : "(" inner* ")" | "[" inner* "]" | "{" inner* "}"
 inner       : ptok | "," | ":"
 ```
 
-Four things the grammar leaves open are settled when a statement is compiled:
+Five things the grammar leaves open are settled when a statement is compiled:
 
 - a `column` without `AS` must be a single word (section 5.2);
 - a `union` must be the last item of its `SELECT` (section 5.5);
 - the `WORD` giving a constant's type must be one of the nineteen types of section 5.7;
 - a `value` that is a `WORD` must be `true`, `false` or `null`, and a `SYMBOL` before a number
-  must be `-`.
+  must be `-`;
+- a `MEMBER` in a column's `TYPE` must begin with `.` (`Observation.referenceRange`).
+
+**The same grammar for ANTLR.** `parser/SqlOnFhir.g4` is this grammar and the tokens of section
+3.4 as one ANTLR 4 grammar file, for a tool that is not written in Racket: a syntax highlighter,
+an editor, a parser in Java, Python, JavaScript or Go. It is generated (`racket parser/antlr.rkt`)
+and differs from the rules above in notation alone: `[x]` is written `x?`, a token in double
+quotes is in single quotes, a rule's name has no hyphen (`sofFile`), and the first rule ends at
+the end of the file. Section 10 says how it is held to the parser this package runs.
 
 ## 5. What a statement means
 
@@ -641,6 +707,21 @@ sql-on-fhir decompile patients.view.json          # a ViewDefinition as source t
 
 **From Racket.** `(require sql-on-fhir)`: `sof->views` (text to ViewDefinitions), `read-sof` (the
 same, each checked as a view, with where it begins), `view->sof` and `views->sof` (back to text).
+
+**How the grammar is held.** The language has one grammar in three forms: the brag grammar the
+parser is built from, the lexical rules, and the ANTLR file made from the two. `tests/grammar-test.rkt`
+fails when `parser/SqlOnFhir.g4` is not what `parser/antlr.rkt` makes from the other two, when
+the rules of section 3.4 are not `parser/lexical.rkt`'s, or when the tokenizer the parser uses
+(written by hand: it also keeps each token's place and says what is wrong) gives, for any of
+8,498 texts, other tokens than the lexical rules define or finds text that is no token at another
+place. The texts are this document's statements, the standard's views as section 7 writes them,
+1,500 sentences derived at random from the grammar's own rules, each of those with one token
+removed, doubled, moved or replaced, and tokens and pieces of tokens in no order.
+`tests/antlr-test.rkt` gives the grammar file to ANTLR 4.13.2 itself (where the tool is at hand:
+it is not needed to use this package): the tool reads it with no error and no warning; the lexer
+it generates gives the same tokens for each of the 8,498 texts; and of the 7,016 that are tokens
+throughout, the parser it generates and the brag parser both read 2,119, nesting the rules the
+same way in each, and both refuse 4,897.
 
 **How this document is held.** `tests/language-test.rkt` fails when:
 

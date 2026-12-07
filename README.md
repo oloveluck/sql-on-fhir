@@ -47,7 +47,8 @@ step by step, a row per record or per repeated item, filters, output formats, an
 - For agents: [guide.md](guide.md), a cheat sheet and the common problems, each one tested; and
   the [sql-on-fhir skill](.claude/skills/sql-on-fhir/SKILL.md).
 - The source language, specified: [LANGUAGE.md](LANGUAGE.md). Every example in it is compiled by
-  the tests, and its grammar is the one the parser is built from.
+  the tests, and its grammar is the one the parser is built from. The same grammar for ANTLR 4,
+  for tools not written in Racket: [parser/SqlOnFhir.g4](parser/SqlOnFhir.g4).
 - What it does, all of it, as one list: `sql-on-fhir features`, printed from
   [features.rkt](features.rkt) — each part of a view, each parameter of the two operations, what is
   refused and what is not done, with the definition in the source that does it.

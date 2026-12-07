@@ -196,7 +196,10 @@ sql-on-fhir: bad-column.sof:2:3: this column needs a name: write `name.family AS
 
 The repository's @tt{LANGUAGE.md} is the definition of the language: every token, the grammar,
 what each part compiles to, and what it cannot say. Its examples are compiled by the package's
-tests.
+tests. The grammar is also kept as an ANTLR 4 grammar file, @tt{parser/SqlOnFhir.g4}, for a tool
+that is not written in Racket (an editor's highlighter, a parser in another language); it is
+generated from the grammar the parser is built from, and the tests give it to ANTLR and compare
+what its lexer and parser answer with this package's own.
 
 @section{Writing a view}
 

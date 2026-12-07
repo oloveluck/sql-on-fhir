@@ -134,7 +134,7 @@
   (define header (part 'header))
   (define query (part 'query))
   (define name (and header (sub 'name (cdr header))))
-  (define options (if (and header (sub 'options (cdr header))) (options-of (sub 'options (cdr header))) '()))
+  (define elements (if (and header (sub 'elements (cdr header))) (elements-of (sub 'elements (cdr header))) '()))
   (define constants (if (part 'declare) (map constant-of (cdr (part 'declare))) '()))
   (match-define (list 'query query-parts ...) query)
   (define items (sub 'items query-parts))
@@ -146,7 +146,7 @@
             selects
             (if (pair? unions) (list (hasheq 'unionAll unions)) '())))
   (for/fold ([v (hasheq 'resourceType "ViewDefinition" 'resource (tok-text resource))])
-            ([kv (in-list (append options
+            ([kv (in-list (append elements
                                   (if name (list (cons 'name (name-of name))) '())
                                   (if (pair? constants) (list (cons 'constant constants)) '())
                                   (if (pair? select) (list (cons 'select select)) '())
@@ -166,10 +166,10 @@
       (problem t "the string ~a holds an escape there is none of: \\' \\\" \\` \\\\ \\/ \\f \\n \\r \\t \\uXXXX are the escapes" (tok-text t))))
 
 ;; ---- WITH ( … ): the view's other elements, as JSON -----------------------------------------------
-;; options-of : (options (option WORD value) …) -> (Listof (cons symbol jsexpr))
-(define (options-of tree)
+;; elements-of : (elements (element WORD value) …) -> (Listof (cons symbol jsexpr))
+(define (elements-of tree)
   (for/fold ([acc '()] #:result (reverse acc)) ([o (in-list (cdr tree))])
-    (match-define (list 'option key value) o)
+    (match-define (list 'element key value) o)
     (define k (string->symbol (tok-text key)))
     (when (memq k statement-owned)
       (problem key "`~a` is not written in WITH (…): the statement itself says it (~a)" k
@@ -293,7 +293,7 @@
          (values 'type
                  (if (eq? (tok-type (car parts)) 'STRING)
                      (text-of (car parts))
-                     (begin (for ([p (in-list parts)] #:when (and (eq? (tok-type p) 'SYMBOL) (not (equal? (tok-text p) "."))))
+                     (begin (for ([p (in-list parts)] #:when (and (eq? (tok-type p) 'MEMBER) (not (regexp-match? #rx"^[.]" (tok-text p)))))
                               (problem p "`~a` is no part of a type's name: write a type as `dateTime`, `Observation.referenceRange` or a url in quotes" (tok-text p)))
                             (apply string-append (map tok-text parts)))))]
         [(list 'collection _) (values 'collection #t)]
@@ -409,4 +409,4 @@
   (check-equal? (refusal "CREATE VIEW v WITH (status = active) AS SELECT id FROM Patient")
                 "1:30: `active` is no value: a string is written in quotes ('active'); true, false and null are the bare words")
   (check-equal? (refusal "SELECT id TYPE id TYPE string FROM Patient") "1:24: this column says its TYPE twice")
-  (check-equal? (refusal "SELECT id FROM Patient.name") "1:23: unexpected symbol `.`"))
+  (check-equal? (refusal "SELECT id FROM Patient.name") "1:23: unexpected member `.name`"))

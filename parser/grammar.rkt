@@ -4,15 +4,16 @@
 ; LANGUAGE.md prints these rules (tests/language-test.rkt holds the two to the same text) and
 ; says what each means; parser/lexer.rkt makes the tokens; compile.rkt reads the tree.
 ;
-; Upper-case names are tokens: the keywords, and WORD NUMBER STRING QUOTED BACKTICK ATLIT SYMBOL EQ.
+; Upper-case names are tokens: the keywords, and WORD MEMBER NUMBER STRING QUOTED BACKTICK ATLIT
+; SYMBOL EQ (lexical.rkt defines each; SqlOnFhir.g4 is this grammar and those tokens for ANTLR).
 ; A `/` before a token drops it from the tree (it is still required in the text).
 
 sof-file    : (view /";")* [view]
 view        : [header] [declare] query
-header      : /CREATE /VIEW [name] [options] /AS
+header      : /CREATE /VIEW [name] [elements] /AS
 name        : WORD | BACKTICK
-options     : /WITH /"(" option (/"," option)* /")"
-option      : WORD /EQ value
+elements    : /WITH /"(" element (/"," element)* /")"
+element     : WORD /EQ value
 value       : STRING | QUOTED | NUMBER | SYMBOL NUMBER | WORD | array | object
 array       : /"[" [value (/"," value)*] /"]"
 object      : /"{" [member (/"," member)*] /"}"
@@ -32,11 +33,11 @@ source      : /FROM each | /FROM /REPEAT repeat
 each        : path [OR NULL]
 repeat      : path (/"," path)*
 column      : path [/AS name] (type | collection | description | tag)*
-type        : /TYPE (WORD (SYMBOL WORD)* | STRING)
+type        : /TYPE (WORD MEMBER* | STRING)
 collection  : [NOT] COLLECTION
 description : /DESCRIPTION STRING
 tag         : /TAG STRING /EQ STRING
 path        : ptok+ | QUOTED
-ptok        : WORD | NUMBER | STRING | BACKTICK | ATLIT | SYMBOL | EQ | group
+ptok        : WORD | MEMBER | NUMBER | STRING | BACKTICK | ATLIT | SYMBOL | EQ | group
 group       : "(" inner* ")" | "[" inner* "]" | "{" inner* "}"
 inner       : ptok | "," | ":"

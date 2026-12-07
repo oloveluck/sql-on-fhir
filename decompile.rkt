@@ -92,7 +92,7 @@
          (cond [(null? ts) (null? open)]
                [else
                 (define type (tok-type (car ts)))
-                (cond [(memq type '(WORD NUMBER STRING BACKTICK ATLIT SYMBOL EQ)) (loop (cdr ts) open)]
+                (cond [(memq type '(WORD MEMBER NUMBER STRING BACKTICK ATLIT SYMBOL EQ)) (loop (cdr ts) open)]
                       [(member type '("(" "[" "{")) (loop (cdr ts) (cons type open))]
                       [(member type '(")" "]" "}"))
                        (and (pair? open) (equal? (car open) (cdr (assoc type '((")" . "(") ("]" . "[") ("}" . "{")))))

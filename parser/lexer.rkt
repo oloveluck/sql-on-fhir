@@ -8,9 +8,9 @@
 ;;;
 ;;; Data definitions.
 ;;; A Tok is (tok type text start end line column gap index)
-;;;   type   : a keyword's symbol ('SELECT …), one of 'WORD 'NUMBER 'STRING 'QUOTED 'BACKTICK
-;;;            'ATLIT 'SYMBOL 'EQ, or a punctuation mark's own string: "(" ")" "[" "]" "{" "}"
-;;;            "," ":" ";"
+;;;   type   : a keyword's symbol ('SELECT …), one of 'WORD 'MEMBER 'NUMBER 'STRING 'QUOTED
+;;;            'BACKTICK 'ATLIT 'SYMBOL 'EQ, or a punctuation mark's own string: "(" ")" "[" "]"
+;;;            "{" "}" "," ":" ";"
 ;;;   text   : the token as written (a string with its quotes)
 ;;;   start, end : its place in the text, as offsets from 0 (end is one past its last character)
 ;;;   line, column : where it starts; lines from 1, columns from 0 (as brag counts)
@@ -27,8 +27,13 @@
 
 (struct tok (type text start end line column gap index) #:transparent)
 
-;; keywords : (Listof String)   the reserved words, each written in capitals. A word after a `.` or
-;; a `%` is no keyword (an element or a constant of that name); neither is one inside quotes.
+;; keywords : (Listof String)   the reserved words, each written in capitals. A word directly
+;; after a `.` or a `%` is no keyword: it is one token with that mark, a MEMBER (an element or a
+;; constant of that name: `code.TYPE`, `%NULL`); neither is one inside quotes.
+;;
+;; What a token is, is DEFINED in lexical.rkt (regular expressions as data, read as ANTLR reads
+;; lexer rules); this module is the tokenizer the parser uses — it also keeps places and gaps and
+;; says what is wrong — and tests/grammar-test.rkt holds it to that definition.
 (define keywords
   '("CREATE" "VIEW" "WITH" "AS" "DECLARE" "SELECT" "FROM" "REPEAT" "OR" "NULL" "UNION" "ALL"
     "WHERE" "AND" "TYPE" "COLLECTION" "NOT" "DESCRIPTION" "TAG"))
@@ -102,8 +107,10 @@
       [(word-char? c)
        (define end (let scan ([j i]) (if (word-char? (at j)) (scan (add1 j)) j)))
        (define word (substring text i end))
-       (define after-dot? (and (> i 0) (memv (at (sub1 i)) '(#\. #\%))))
-       (emit (if (and (keyword-word? word) (not after-dot?)) (string->symbol word) 'WORD) end)]
+       (emit (if (keyword-word? word) (string->symbol word) 'WORD) end)]
+      ;; a `.` or a `%` and the word directly after it: one token, whatever the word
+      [(and (memv c '(#\. #\%)) (word-char? (at (add1 i))) (not (digit? (at (add1 i)))))
+       (emit 'MEMBER (let scan ([j (add1 i)]) (if (word-char? (at j)) (scan (add1 j)) j)))]
       [(char=? c #\=) (emit 'EQ (add1 i))]
       [(memv c punctuation) (emit (string c) (add1 i))]
       [(memv c symbol-chars) (emit 'SYMBOL (add1 i))]
@@ -162,19 +169,22 @@
   ;; keywords are the capitalised words; lower case, after a dot or a %, they are words
   (check-equal? (types "SELECT gender FROM Patient") '(SELECT WORD FROM WORD))
   (check-equal? (types "select value as Quantity AS q") '(WORD WORD WORD WORD AS WORD))
-  (check-equal? (types "a.TYPE %NULL") '(WORD SYMBOL WORD SYMBOL WORD))
+  (check-equal? (types "a.TYPE %NULL") '(WORD MEMBER MEMBER))
+  (check-equal? (texts "a.TYPE %NULL") '("a" ".TYPE" "%NULL"))
+  ;; not directly after: a keyword again; a digit after a dot is no member
+  (check-equal? (types "a . TYPE a.1 .5") '(WORD SYMBOL TYPE WORD SYMBOL NUMBER SYMBOL NUMBER))
   ;; strings, quoted text and quoted names keep their quotes; a backslash keeps what follows it
   (check-equal? (texts "'it\\'s' \"a \\\" b\" `TYPE`") '("'it\\'s'" "\"a \\\" b\"" "`TYPE`"))
   (check-equal? (types "'x' \"y\" `z` @2024-01-31T09:00:00Z @T09:00 1 2.5 1e-7 =")
                 '(STRING QUOTED BACKTICK ATLIT ATLIT NUMBER NUMBER NUMBER EQ))
   (check-equal? (types "name.where(use = 'official')[0], {}: ;")
-                '(WORD SYMBOL WORD "(" WORD EQ STRING ")" "[" NUMBER "]" "," "{" "}" ":" ";"))
+                '(WORD MEMBER "(" WORD EQ STRING ")" "[" NUMBER "]" "," "{" "}" ":" ";"))
   ;; comments are no tokens
   (check-equal? (texts "a -- one\n b // two\n /* three\n four */ c") '("a" "b" "c"))
   ;; where a token stands, and the gap before it
   (define ts (tokenize "id,\n  name . family /* c */ .first()"))
-  (check-equal? (for/list ([t (in-vector ts)]) (list (tok-line t) (tok-column t))) '((1 0) (1 2) (2 2) (2 7) (2 9) (2 24) (2 25) (2 30) (2 31)))
-  (check-equal? (path-text ts 2 8) "name . family .first()")
+  (check-equal? (for/list ([t (in-vector ts)]) (list (tok-line t) (tok-column t))) '((1 0) (1 2) (2 2) (2 7) (2 9) (2 24) (2 30) (2 31)))
+  (check-equal? (path-text ts 2 7) "name . family .first()")
   (check-equal? (path-text (tokenize "a\n   and b") 0 2) "a and b")
   ;; values
   (check-equal? (string-value "'a\\'b\\n\\u0041'") "a'b\nA")

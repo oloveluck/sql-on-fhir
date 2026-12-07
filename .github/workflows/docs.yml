@@ -36,6 +36,14 @@ jobs:
         run: |
           raco sql-on-fhir tck
           raco test view.rkt operations.rkt tests/tck-test.rkt
+      # The grammar as ANTLR reads it: parser/SqlOnFhir.g4 given to the ANTLR tool, its lexer and
+      # parser held to this package's over the test corpus. The jar is pinned by its SHA-256.
+      - name: The grammar file, given to ANTLR
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/antlr.jar" https://repo1.maven.org/maven2/org/antlr/antlr4/4.13.2/antlr4-4.13.2-complete.jar
+          echo "eae2dfa119a64327444672aff63e9ec35a20180dc5b8090b7a6ab85125df4d76  $RUNNER_TEMP/antlr.jar" | sha256sum -c -
+          raco test tests/grammar-test.rkt
+          SQL_ON_FHIR_ANTLR="$RUNNER_TEMP/antlr.jar" raco test tests/antlr-test.rkt
       - name: Build the documentation
         run: |
           raco scribble +m --html --dest site --dest-name index.html --redirect-main https://docs.racket-lang.org/ ++style scribblings/manual.css scribblings/sql-on-fhir.scrbl

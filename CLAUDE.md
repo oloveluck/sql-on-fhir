@@ -48,6 +48,50 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
   - Not done: a `.sof` file of several views is one table in a workspace (its first); a stored
     ViewDefinition is not yet handed back as `.sof` by fhir-mcp's edit/export (`view->sof` is
     there for it); the Provenance content type of a `.sof` source is still `application/json`.
+- **The grammar, formally: the tokens as data, and an ANTLR file** (2026-12-07). The owner: "i would
+  like the grammar more formally defined. Maybe with brag and as an altlr file?" The brag grammar
+  (`parser/grammar.rkt`) was already the parser's definition; the tokens were a hand-written
+  tokenizer and a table of prose. Now ONE grammar in three forms, each held to the others:
+  - `parser/lexical.rkt` — the tokens as regular expressions in DATA (`rules`, `fragments`: a Re is a
+    string, a fragment's name, `(any Item…)`, `(not Item…)`, `(seq …)`, `(alt …)`, `(star r)`,
+    `(plus r)`, `(opt r)`), read as ANTLR reads lexer rules (the longest match; of two rules matching
+    the same text, the earlier; `skip` rules; text no rule matches is an error). `reference-tokens`
+    is that reading as a tokenizer; `lexer-rules-text` prints the rules in ANTLR's notation
+    (LANGUAGE.md 3.4 prints the same lines). `UNCLOSED_COMMENT` is an error rule: without it the
+    longest-match rule reads `a /* b` as `a`, `/`, `*`, `b`.
+  - `parser/antlr.rkt` — `parser/SqlOnFhir.g4`, GENERATED (`racket parser/antlr.rkt`): grammar.rkt's
+    rules by notation alone (`/` cuts dropped, `[x]` -> `x?`, `"x"` -> `'x'`, sof-file -> sofFile,
+    EOF on the first rule) and lexical.rkt's rules after them. `antlr-reserved`: a rule may not be
+    named by a word ANTLR keeps — the WITH rules were `options`/`option`, which ANTLR reads as the
+    start of an options block; they are `elements`/`element` now (grammar.rkt, compile.rkt
+    `elements-of`, LANGUAGE.md).
+  - `parser/lexer.rkt` stays the tokenizer the parser uses (it keeps places and gaps and says what
+    is wrong), held to `reference-tokens`.
+  - **One token model.** A `.` or `%` and the word directly after it is ONE token, `MEMBER`
+    (`.family`, `.TYPE`, `%NULL`): the tokenizer used to decide "a word after a dot is no keyword"
+    by looking back, which no lexer rule can say. grammar.rkt: `ptok` takes MEMBER, `type : TYPE
+    (WORD MEMBER* | STRING)`; compile.rkt refuses a `%` member in a type's name; decompile.rkt's
+    `bare-path?` allows it. The one text read differently: a dotted type name with spaces around
+    its dot (`TYPE Observation . referenceRange`) is no longer a type name.
+  - **Held** (`tests/grammar-test.rkt`, `tests/grammar-corpus.rkt`): the kept `.g4` = what the two
+    definitions make; LANGUAGE.md's ```antlr block = `lexer-rules-text`; the tokenizer =
+    `reference-tokens` (types, texts, places, and the place of text that is no token) over 8,498
+    texts — the document's statements, the suite's and the IG's views decompiled, 1,500 sentences
+    derived at random from grammar.rkt's own rules (`sentence`: all read by the brag parser), 2,830
+    of those with one token removed, doubled, swapped or replaced, 1,000 token soups, 3,000
+    character soups. `tests/antlr-test.rkt` (run where `SQL_ON_FHIR_ANTLR` names
+    antlr-4.13.2-complete.jar and java/javac are there; the docs workflow fetches the jar from
+    Maven Central, pinned by SHA-256, and runs it): the ANTLR tool reads the file with `-Werror`
+    and says nothing; its lexer gives the reference's tokens on all 8,498; of the 7,016 that are
+    tokens throughout, its parser and brag's both read 2,119 — the rules nested the same way in
+    every one (`brag-skeleton` against the tree `tests/antlr/Check.java` prints; the Java only
+    calls and prints) — and both refuse 4,897. They agreed at the first run; two planted slips in
+    the `.g4` (`OR NULL` -> `OR`, MEMBER without `%`) fail 570 checks.
+  - features.rkt has two rows ("the tokens, formally", "the grammar for other tools"; a row's NAME
+    may hold no word in capitals but a keyword — language-test). Suite 1,595 -> 1,672 tests,
+    144/144. antlr.org is not reachable from a session (403); repo1.maven.org is. The ANTLR test
+    takes about 70 s (brag over 7,000 texts is most of it).
+
 - **Start at `features.rkt`** (2026-11-24; `raco sql-on-fhir features [<table>] [--json]` prints it).
   The owner: "It should be easier to see from the code all of the available features operations and
   things I can do in sql on fhir." It was not: the list was prose in two header comments and

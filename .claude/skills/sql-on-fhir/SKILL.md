@@ -121,11 +121,14 @@ suite (144/144, the floor; `-v` also prints each failure). `model/` is GENERATED
 refreshes the package and the suite. `tests/guide-test.rkt` keeps guide.md's examples true;
 `tests/cli-test.rkt` runs the command itself (messages, warnings, exit statuses, `--fhir-version`);
 `tests/tck-test.rkt` also holds the IG's own ten example views to be accepted as published.
-The source language: `LANGUAGE.md` is its definition, `parser/lexer.rkt` and `parser/grammar.rkt`
-(brag; the document prints these rules) its tokens and grammar, `compile.rkt` text to
-ViewDefinition, `decompile.rkt` back, `sof.rkt` the checked reading; `tests/language-test.rkt`
-holds the document to the code and the round trip to the suite's views. Change the grammar and the
-document together.
+The source language: `LANGUAGE.md` is its definition, `parser/grammar.rkt` (brag; the document
+prints these rules) its grammar, `parser/lexical.rkt` its tokens as regular expressions,
+`parser/lexer.rkt` the tokenizer the parser uses, `compile.rkt` text to ViewDefinition,
+`decompile.rkt` back, `sof.rkt` the checked reading; `tests/language-test.rkt` holds the document
+to the code and the round trip to the suite's views. `parser/SqlOnFhir.g4` is the grammar for
+ANTLR 4, generated: after changing `grammar.rkt` or `lexical.rkt`, run `racket parser/antlr.rkt`
+and change the document's two blocks (`tests/grammar-test.rkt` fails until all agree;
+`SQL_ON_FHIR_ANTLR=<antlr-4.13.2-complete.jar> raco test tests/antlr-test.rkt` asks ANTLR itself).
 The modules: `features.rkt` (the list), `main.rkt` (`(require sql-on-fhir)`), `definition.rkt` (a
 view held to the IG's definition), `view.rkt` (the engine: a view compiled once, then run),
 `operations.rkt`, `unread.rkt`, `workspace.rkt`, `cli.rkt`.
