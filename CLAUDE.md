@@ -91,6 +91,32 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
     may hold no word in capitals but a keyword — language-test). Suite 1,595 -> 1,672 tests,
     144/144. antlr.org is not reachable from a session (403); repo1.maven.org is. The ANTLR test
     takes about 70 s (brag over 7,000 texts is most of it).
+  - **The forms are transformations of one another, and that is held** (2026-12-07, later; the
+    owner: "The defined grammars should all be transformations of each other and that should be
+    verified. They are meant to be equivalent."). The first cut generated the ANTLR file from the
+    other two, one way, and compared texts. Now `parser/notation.rkt` holds ONE abstract Grammar
+    (a Prod's Expr: a token's symbol, a mark's string, `(rule name)`, seq, alt, opt, star, plus,
+    and brag's `(cut e)`) with a reader and a writer for each notation — `read-brag`/`write-brag`
+    (grammar.rkt, and LANGUAGE.md's block, which is brag's notation without cuts),
+    `read-antlr-parser`/`write-antlr-parser`; `uncut`; `camel`/`decamel` — and lexical.rkt reads
+    ANTLR's lexer notation back (`antlr->re`, `read-lexer-rules`). antlr.rkt is built on them
+    (its own ad hoc rewriting is gone) and has `read-antlr-grammar`: the `.g4` text back into the
+    Grammar, the lexical rules and the fragments (a token no parser rule names is the error
+    rule; the marks are the tokens the parser names by their own text). The one thing not
+    carried between notations is brag's cut, which changes the tree and no sentence: equality is
+    of the uncut grammars. `tests/grammar-test.rkt`, six laws: a reader undoes its writer (the
+    grammar, 2,000 random grammars, 2,000 random token rules); each kept text is exactly what
+    its writer writes; the three texts are one Grammar and the three statements of the tokens
+    one set of rules; from any one text the other two are written as kept; the brag grammar
+    written FROM the `.g4`, built as a parser at test time (`parser-from`: a `#lang brag` module
+    in a temporary directory), reads and refuses the same 1,000 texts as the parser in use,
+    with the same nesting; the hand tokenizer = the lexical rules over the corpus (8,556 texts)
+    and over EVERY text of up to five characters of fifteen kinds of character (813,616).
+    Regenerating the `.g4` through the new modules was byte-identical; two differences planted
+    in it fail five of the tests. The corpus generator (`sentence`) walks the Grammar now, so
+    the corpus's numbers moved (ANTLR: 8,556 texts, 7,085 tokens throughout, 2,147 read, 4,938
+    refused). Still by test and not by construction: the hand tokenizer (it carries places,
+    gaps and the wording of errors).
 
 - **Start at `features.rkt`** (2026-11-24; `raco sql-on-fhir features [<table>] [--json]` prints it).
   The owner: "It should be easier to see from the code all of the available features operations and

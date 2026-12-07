@@ -24,11 +24,12 @@
          (only-in sql-on-fhir/target ig-package)
          (only-in "harness.rkt" suite-files)
          "../parser/lexer.rkt"
-         (only-in "../parser/antlr.rkt" rule-trees camel)
+         (only-in "../parser/antlr.rkt" brag-grammar)
+         (only-in "../parser/notation.rkt" prod-name prod-expr uncut camel)
          (only-in "../decompile.rkt" view->sof))
 
 (provide documented decompiled grown mutants token-soups char-soups
-         hand-tokens brag-skeleton)
+         hand-tokens brag-skeleton skeleton-of brag-tokens)
 
 (define-runtime-path document "../LANGUAGE.md")
 
@@ -47,18 +48,23 @@
     (for/list ([t (in-vector (tokenize text))])
       (list (tok-type t) (tok-text t) (tok-start t)))))
 
-;; brag-skeleton : text -> string | #f   the text's parse by parser/grammar.rkt as the rules' names
-;; nested, `(sofFile(view(query(items(item(column(path(ptok))))))))`; #f where the grammar refuses
-;; the tokens. The text must lex.
-(define (brag-skeleton text)
+;; brag-tokens : text -> (-> token)   the text's tokens as a brag parser takes them, one a call
+(define (brag-tokens text)
   (define toks (vector->list (tokenize text)))
-  (define (next!) (if (null? toks) (void) (begin0 (let ([t (car toks)]) (token (tok-type t) (tok-text t))) (set! toks (cdr toks)))))
-  (define tree (with-handlers ([exn:fail? (lambda (_) #f)]) (g:parse-to-datum next!)))
-  (and tree
-       (let walk ([t tree])
-         (string-append "(" (camel (symbol->string (car t)))
-                        (apply string-append (for/list ([c (in-list (cdr t))] #:when (pair? c)) (walk c)))
-                        ")"))))
+  (lambda () (if (null? toks) (void) (begin0 (let ([t (car toks)]) (token (tok-type t) (tok-text t))) (set! toks (cdr toks))))))
+
+;; skeleton-of : datum -> string   a parse tree as the rules' names nested,
+;; `(sofFile(view(query(items(item(column(path(ptok))))))))`: the tokens left out
+(define (skeleton-of tree)
+  (string-append "(" (camel (symbol->string (car tree)))
+                 (apply string-append (for/list ([c (in-list (cdr tree))] #:when (pair? c)) (skeleton-of c)))
+                 ")"))
+
+;; brag-skeleton : text -> string | #f   the text's parse by parser/grammar.rkt as a skeleton; #f
+;; where the grammar refuses the tokens. The text must lex.
+(define (brag-skeleton text)
+  (define tree (with-handlers ([exn:fail? (lambda (_) #f)]) (g:parse-to-datum (brag-tokens text))))
+  (and tree (skeleton-of tree)))
 
 ;; ---- the texts --------------------------------------------------------------------------------------
 ;; documented : (Listof string)
@@ -98,36 +104,27 @@
 
 (define (pick l) (list-ref l (random (length l))))
 
-;; alternatives : (Listof Node) -> (Listof (Listof Node))   a body cut at its `|`s
-(define (alternatives ns)
-  (let loop ([ns ns] [current '()] [acc '()])
-    (cond [(null? ns) (reverse (cons (reverse current) acc))]
-          [(equal? (car ns) "|") (loop (cdr ns) '() (cons (reverse current) acc))]
-          [else (loop (cdr ns) (cons (car ns) current) acc)])))
-
 ;; sentence : -> (Listof string)   a derivation of the grammar's first rule, as token texts. Past
 ;; `limit` levels a choice takes what ends soonest: no repetition, nothing optional, the first
 ;; alternative that names no rule.
 (define (sentence [limit 9])
-  (define rules (for/hash ([r (in-list (rule-trees))]) (values (car r) (cdr r))))
-  (define (rule-name? n) (and (string? n) (hash-has-key? rules n)))
-  (define (names-rule? ns) (for/or ([n (in-list ns)]) (or (rule-name? n) (and (pair? n) (names-rule? (filter (lambda (x) (not (symbol? x))) n))))))
-  (define (body ns depth)
-    (define alts (alternatives ns))
-    (define alt (if (> depth limit) (or (findf (lambda (a) (not (names-rule? a))) alts) (car alts)) (pick alts)))
-    (append* (for/list ([n (in-list alt)]) (node n depth))))
-  (define (node n depth)
-    (cond [(rule-name? n) (body (hash-ref rules n) (add1 depth))]
-          [(string? n) (cond [(regexp-match #rx"^'(.*)'$" n) => (lambda (m) (list (cadr m)))]
-                             [(hash-ref samples n #f) => (lambda (texts) (list (pick texts)))]
-                             [else (list n)])]
-          [(eq? (car n) 'group) (body (cdr n) depth)]
-          [(eq? (car n) 'optional) (if (or (> depth limit) (zero? (random 2))) '() (body (cdr n) depth))]
+  (define g (uncut (brag-grammar)))
+  (define rules (for/hash ([p (in-list g)]) (values (prod-name p) (prod-expr p))))
+  (define (names-rule? e)
+    (and (pair? e) (or (eq? (car e) 'rule) (ormap names-rule? (cdr e)))))
+  (define (derive e depth)
+    (cond [(string? e) (list e)]
+          [(symbol? e) (list (cond [(hash-ref samples (symbol->string e) #f) => pick] [else (symbol->string e)]))]
           [else
-           (define least (if (equal? (caddr n) "+") 1 0))
-           (define times (if (> depth limit) least (+ least (random 3))))
-           (append* (for/list ([_ (in-range times)]) (node (cadr n) depth)))]))
-  (body (hash-ref rules "sofFile") 0))
+           (case (car e)
+             [(rule) (derive (hash-ref rules (cadr e)) (add1 depth))]
+             [(seq) (append* (for/list ([x (in-list (cdr e))]) (derive x depth)))]
+             [(alt) (derive (if (> depth limit) (or (findf (lambda (a) (not (names-rule? a))) (cdr e)) (cadr e)) (pick (cdr e))) depth)]
+             [(opt) (if (or (> depth limit) (zero? (random 2))) '() (derive (cadr e) depth))]
+             [else
+              (define least (if (eq? (car e) 'plus) 1 0))
+              (append* (for/list ([_ (in-range (if (> depth limit) least (+ least (random 3))))]) (derive (cadr e) depth)))])]))
+  (derive (list 'rule (prod-name (car g))) 0))
 
 (define (text-of tokens) (string-join tokens " "))
 

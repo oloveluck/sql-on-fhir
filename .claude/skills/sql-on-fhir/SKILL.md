@@ -123,7 +123,7 @@ refreshes the package and the suite. `tests/guide-test.rkt` keeps guide.md's exa
 `tests/tck-test.rkt` also holds the IG's own ten example views to be accepted as published.
 The source language: `LANGUAGE.md` is its definition, `parser/grammar.rkt` (brag; the document
 prints these rules) its grammar, `parser/lexical.rkt` its tokens as regular expressions,
-`parser/lexer.rkt` the tokenizer the parser uses, `compile.rkt` text to ViewDefinition,
+`parser/lexer.rkt` the tokenizer the parser uses, `parser/notation.rkt` the grammar read from and written to each notation, `compile.rkt` text to ViewDefinition,
 `decompile.rkt` back, `sof.rkt` the checked reading; `tests/language-test.rkt` holds the document
 to the code and the round trip to the suite's views. `parser/SqlOnFhir.g4` is the grammar for
 ANTLR 4, generated: after changing `grammar.rkt` or `lexical.rkt`, run `racket parser/antlr.rkt`

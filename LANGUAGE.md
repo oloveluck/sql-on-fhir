@@ -233,7 +233,8 @@ Five things the grammar leaves open are settled when a statement is compiled:
 an editor, a parser in Java, Python, JavaScript or Go. It is generated (`racket parser/antlr.rkt`)
 and differs from the rules above in notation alone: `[x]` is written `x?`, a token in double
 quotes is in single quotes, a rule's name has no hyphen (`sofFile`), and the first rule ends at
-the end of the file. Section 10 says how it is held to the parser this package runs.
+the end of the file. The three are one grammar: each can be written from either of the others,
+and section 10 says how that is held.
 
 ## 5. What a statement means
 
@@ -708,20 +709,37 @@ sql-on-fhir decompile patients.view.json          # a ViewDefinition as source t
 **From Racket.** `(require sql-on-fhir)`: `sof->views` (text to ViewDefinitions), `read-sof` (the
 same, each checked as a view, with where it begins), `view->sof` and `views->sof` (back to text).
 
-**How the grammar is held.** The language has one grammar in three forms: the brag grammar the
-parser is built from, the lexical rules, and the ANTLR file made from the two. `tests/grammar-test.rkt`
-fails when `parser/SqlOnFhir.g4` is not what `parser/antlr.rkt` makes from the other two, when
-the rules of section 3.4 are not `parser/lexical.rkt`'s, or when the tokenizer the parser uses
-(written by hand: it also keeps each token's place and says what is wrong) gives, for any of
-8,498 texts, other tokens than the lexical rules define or finds text that is no token at another
-place. The texts are this document's statements, the standard's views as section 7 writes them,
-1,500 sentences derived at random from the grammar's own rules, each of those with one token
-removed, doubled, moved or replaced, and tokens and pieces of tokens in no order.
+**How the grammar is held.** The language has ONE grammar, written three ways — the brag grammar
+the parser is built from (`parser/grammar.rkt`), the rules of section 4, and the ANTLR file
+(`parser/SqlOnFhir.g4`) — and one definition of its tokens, written as data
+(`parser/lexical.rkt`), as the rules of section 3.4 and as the ANTLR file's lexer rules. They are
+transformations of one another, and that is checked, not assumed. `parser/notation.rkt` has one
+abstract form of a grammar and, for each notation, a reader and a writer; `parser/lexical.rkt`
+writes a token's rule in ANTLR's notation and reads it back. `tests/grammar-test.rkt` fails when:
+
+- a reader does not undo its writer — on this grammar and its tokens, on 2,000 grammars made
+  at random, or on 2,000 token rules made at random;
+- one of the kept texts is not exactly what its writer writes for what its reader reads;
+- the three texts are not the same grammar, or the three statements of the tokens not the same
+  rules. The one thing a notation says that the others cannot is brag's cut (`/`: a token the
+  text must hold and the parse tree leaves out), which changes no sentence of the language; the
+  grammars are compared without cuts;
+- the other two texts, written from any one of the three, are not the kept ones;
+- the brag grammar written FROM the ANTLR file, built as a parser, reads or refuses a text
+  the parser in use does not, or nests the rules another way (1,000 texts);
+- the tokenizer the parser uses (written by hand: it also keeps each token's place and says
+  what is wrong) gives other tokens than the lexical rules define, or finds text that is no
+  token at another place — for any of 8,556 texts (this document's statements, the standard's
+  views as section 7 writes them, 1,500 sentences derived at random from the grammar's own
+  rules, each of those with one token removed, doubled, moved or replaced, and tokens and pieces
+  of tokens in no order), or for ANY text of up to five characters of an alphabet holding each
+  kind of character the rules tell apart (813,616 texts).
+
 `tests/antlr-test.rkt` gives the grammar file to ANTLR 4.13.2 itself (where the tool is at hand:
 it is not needed to use this package): the tool reads it with no error and no warning; the lexer
-it generates gives the same tokens for each of the 8,498 texts; and of the 7,016 that are tokens
-throughout, the parser it generates and the brag parser both read 2,119, nesting the rules the
-same way in each, and both refuse 4,897.
+it generates gives the same tokens for each of the 8,556 texts; and of the 7,085 that are tokens
+throughout, the parser it generates and the brag parser both read 2,147, nesting the rules the
+same way in each, and both refuse 4,938.
 
 **How this document is held.** `tests/language-test.rkt` fails when:
 

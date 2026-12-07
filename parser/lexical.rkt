@@ -31,7 +31,8 @@
 
 (provide (struct-out rule) fragments rules keyword-names
          reference-tokens match-end
-         re->antlr lexer-rules-text)
+         re->antlr lexer-rules-text
+         antlr->re read-lexer-rules)
 
 (struct rule (name re kind) #:transparent)
 
@@ -187,6 +188,88 @@
    (list "")
    (for/list ([f (in-list fragments)]) (string-append "fragment " (line (symbol->string (car f)) (re->antlr (cdr f)))))))
 
+;; ---- read back from ANTLR's notation -----------------------------------------------------------------
+;; The rules are written for ANTLR by `re->antlr`; these read that notation back, so that the
+;; lexer rules of SqlOnFhir.g4 can be held to be THESE rules and not only a text made from them.
+
+;; set-items : string -> (Listof Item)   the inside of [ … ], as `set-text` writes it
+(define (set-items text)
+  (define n (string-length text))
+  ;; one : natural -> (values char next)   the character at `i`, an escape read as what it stands for
+  (define (one i)
+    (cond [(and (char=? (string-ref text i) #\\) (< (add1 i) n))
+           (values (case (string-ref text (add1 i)) [(#\n) #\newline] [(#\r) #\return] [(#\t) #\tab] [else (string-ref text (add1 i))])
+                   (+ i 2))]
+          [else (values (string-ref text i) (add1 i))]))
+  (let loop ([i 0] [acc '()])
+    (cond [(>= i n) (reverse acc)]
+          [(regexp-match? #rx"^\\\\p{White_Space}" text i) (loop (+ i (string-length "\\p{White_Space}")) (cons 'white-space acc))]
+          [else
+           (define-values (c j) (one i))
+           (cond [(and (< (add1 j) n) (char=? (string-ref text j) #\-))
+                  (define-values (high k) (one (add1 j)))
+                  (loop k (cons (cons c high) acc))]
+                 [else (loop j (cons c acc))])])))
+
+;; antlr->re : string -> Re   an ANTLR lexer rule's body as the regular expression it writes.
+;; Brackets that only group are not kept; a seq inside a seq, and an alt inside an alt, are one.
+(define (antlr->re text)
+  ;; every character of the text is part of a lexeme or white space between two
+  (define lexemes
+    (for/list ([l (in-list (regexp-match* #px"'(?:\\\\.|[^'\\\\])*'|~?\\[(?:\\\\.|[^\\]\\\\])*\\]|[A-Z_][A-Z0-9_]*|[().|*+?]|\\s+|." text))]
+               #:unless (regexp-match? #px"^\\s+$" l))
+      (unless (regexp-match? #px"^(?:'.*'|~?\\[.*\\]|[A-Z_][A-Z0-9_]*|[().|*+?])$" l)
+        (error 'antlr->re "`~a` is no part of a lexer rule: ~a" l text))
+      l))
+  (define (joined kind es)
+    (define flat (append* (for/list ([e (in-list es)]) (if (and (pair? e) (eq? (car e) kind)) (cdr e) (list e)))))
+    (if (null? (cdr flat)) (car flat) (cons kind flat)))
+  (define (atom l)
+    (cond [(regexp-match #rx"^'(.*)'$" l) => (lambda (m) (regexp-replace* #rx"\\\\(.)" (cadr m) "\\1"))]
+          [(regexp-match #rx"^~\\[(.*)\\]$" l) => (lambda (m) (cons 'not (set-items (cadr m))))]
+          [(regexp-match #rx"^\\[(.*)\\]$" l) => (lambda (m) (cons 'any (set-items (cadr m))))]
+          [(equal? l ".") (list 'not)]
+          [else (string->symbol l)]))
+  (define (alternatives ls closer)
+    (let loop ([ls ls] [acc '()])
+      (define-values (e rest) (sequence ls))
+      (cond [(and (pair? rest) (equal? (car rest) "|")) (loop (cdr rest) (cons e acc))]
+            [(if closer (and (pair? rest) (equal? (car rest) closer)) (null? rest))
+             (values (joined 'alt (reverse (cons e acc))) (if closer (cdr rest) rest))]
+            [else (error 'antlr->re "unexpected `~a` in ~a" (if (pair? rest) (car rest) "the end") text)])))
+  (define (sequence ls)
+    (let loop ([ls ls] [acc '()])
+      (cond [(or (null? ls) (member (car ls) '("|" ")")))
+             (when (null? acc) (error 'antlr->re "an empty alternative in ~a" text))
+             (values (joined 'seq (reverse acc)) ls)]
+            [else
+             (define-values (e rest)
+               (if (equal? (car ls) "(") (alternatives (cdr ls) ")") (values (atom (car ls)) (cdr ls))))
+             (let post ([e e] [rest rest])
+               (cond [(and (pair? rest) (equal? (car rest) "*")) (post (list 'star e) (cdr rest))]
+                     [(and (pair? rest) (equal? (car rest) "+")) (post (list 'plus e) (cdr rest))]
+                     [(and (pair? rest) (equal? (car rest) "?")) (post (list 'opt e) (cdr rest))]
+                     [else (loop rest (cons e acc))]))])))
+  (define-values (e _rest) (alternatives lexemes #f))
+  e)
+
+;; read-lexer-rules : (Listof string) -> (values (Listof Rule) (Listof (cons symbol Re)))
+;; the lexer rules and the fragments an ANTLR grammar's lines state, in order (a line that states
+;; neither is passed over). A rule that is `-> skip` is 'skip; one whose text is its own name a
+;; 'keyword; any other a 'token — that a token is an error's, and which marks there are, is told
+;; by the parser rules that use them or do not (antlr.rkt `read-antlr-grammar`).
+(define (read-lexer-rules lines)
+  (for/fold ([rules '()] [fragments '()] #:result (values (reverse rules) (reverse fragments)))
+            ([l (in-list lines)])
+    (define m (regexp-match #px"^(fragment\\s+)?([A-Z_][A-Z0-9_]*)\\s*:\\s*(.*?)(\\s*->\\s*skip)?\\s*;\\s*$" l))
+    (cond [(not m) (values rules fragments)]
+          [else
+           (define name (string->symbol (caddr m)))
+           (define re (antlr->re (cadddr m)))
+           (cond [(cadr m) (values rules (cons (cons name re) fragments))]
+                 [else (values (cons (rule name re (cond [(list-ref m 4) 'skip] [(equal? re (caddr m)) 'keyword] [else 'token])) rules)
+                               fragments)])])))
+
 ;; ---- tests ------------------------------------------------------------------------------------------
 (module+ test
   (require rackunit)
@@ -213,4 +296,17 @@
   (check-equal? (re->antlr (rule-re (findf (lambda (r) (eq? (rule-name r) 'STRING)) rules))) "'\\'' ('\\\\' . | ~['\\\\])* '\\''")
   (check-equal? (re->antlr (rule-re (findf (lambda (r) (eq? (rule-name r) 'NUMBER)) rules))) "DIGIT+ ('.' DIGIT+)? ([eE] [+\\-]? DIGIT+)?")
   (check-equal? (re->antlr '(plus (any white-space))) "[\\p{White_Space}]+")
-  (check-equal? (re->antlr (cdr (assq 'COMMENT_TEXT fragments))) "(~[*] | '*'+ ~[*/])*"))
+  (check-equal? (re->antlr (cdr (assq 'COMMENT_TEXT fragments))) "(~[*] | '*'+ ~[*/])*")
+  ;; … and read back: every rule and fragment is the expression it was written from
+  (for ([r (in-list rules)]) (check-equal? (antlr->re (re->antlr (rule-re r))) (rule-re r) (format "~a" (rule-name r))))
+  (for ([f (in-list fragments)]) (check-equal? (antlr->re (re->antlr (cdr f))) (cdr f) (format "~a" (car f))))
+  (check-equal? (antlr->re "[\\p{White_Space}a-c\\-\\]\\\\\\n]+") '(plus (any white-space (#\a . #\c) #\- #\] #\\ #\newline)))
+  (check-equal? (antlr->re "('a' | 'b') . ~[x]? 'it\\'s'") '(seq (alt "a" "b") (not) (opt (not #\x)) "it's"))
+  (check-exn #rx"is no part of a lexer rule" (lambda () (antlr->re "'a' {skip}")))
+  ;; the rules' lines read back are the rules: the same names, expressions and order; a mark has
+  ;; no line, and an error rule reads as a token until the parser rules say nothing uses it
+  (let-values ([(read-rules read-fragments) (read-lexer-rules (lexer-rules-text))])
+    (check-equal? read-fragments fragments)
+    (check-equal? read-rules
+                  (for/list ([r (in-list rules)] #:unless (eq? (rule-kind r) 'mark))
+                    (if (eq? (rule-kind r) 'error) (rule (rule-name r) (rule-re r) 'token) r)))))

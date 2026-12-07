@@ -15,9 +15,9 @@
 ;;; tokens.
 
 (require racket/list racket/string racket/runtime-path racket/file
-         "lexical.rkt")
+         "notation.rkt" "lexical.rkt")
 
-(provide grammar-rules rule-trees camel rule->antlr antlr-grammar-text antlr-reserved grammar-file antlr-file)
+(provide brag-grammar antlr-grammar-text read-antlr-grammar antlr-reserved grammar-file antlr-file)
 
 (define-runtime-path grammar-file "grammar.rkt")
 (define-runtime-path antlr-file "SqlOnFhir.g4")
@@ -28,69 +28,34 @@
   '("import" "fragment" "lexer" "parser" "grammar" "returns" "locals" "throws" "catch" "finally"
     "mode" "options" "tokens" "channels" "rule"))
 
-;; grammar-rules : -> (Listof (cons name body))   grammar.rkt's rules as written: each `name : body`
-(define (grammar-rules)
-  (for/list ([l (in-list (file->lines grammar-file))]
-             #:when (regexp-match? #px"^[a-z][a-z-]*\\s*:" l))
-    (define m (regexp-match #px"^([a-z][a-z-]*)\\s*:\\s*(.*?)\\s*$" l))
-    (cons (cadr m) (caddr m))))
+;; brag-grammar : -> Grammar   parser/grammar.rkt, read (notation.rkt)
+(define (brag-grammar) (read-brag (file->string grammar-file)))
 
-;; A Piece of a brag rule's body is a string: a name, a quoted token, or one of ( ) [ ] | * + /
-;; pieces : body -> (Listof Piece)
-(define (pieces body)
-  (regexp-match* #px"\"[^\"]*\"|[A-Za-z][A-Za-z-]*|[()\\[\\]|*+/]" body))
-
-;; camel : name -> name   sof-file -> sofFile
-(define (camel name)
-  (define parts (string-split name "-"))
-  (apply string-append (car parts)
-         (for/list ([p (in-list (cdr parts))]) (string-append (string-upcase (substring p 0 1)) (substring p 1)))))
-
-;; A Node of a rule body is a string (a name or a token as ANTLR writes it), (list 'group Node …),
-;; (list 'optional Node …), (list 'repeat Node "*"|"+") or "|".
-;; nodes : (Listof Piece) -> (Listof Node)   the body as a tree, cuts dropped
-(define (nodes ps)
-  ;; read : (Listof Piece) closer -> (values (Listof Node) rest)
-  (define (read ps closer)
-    (let loop ([ps ps] [acc '()])
-      (cond
-        [(null? ps) (values (reverse acc) '())]
-        [(equal? (car ps) closer) (values (reverse acc) (cdr ps))]
-        [(equal? (car ps) "/") (loop (cdr ps) acc)]
-        [(member (car ps) '("*" "+")) (loop (cdr ps) (cons (list 'repeat (car acc) (car ps)) (cdr acc)))]
-        [(equal? (car ps) "(") (let-values ([(inner rest) (read (cdr ps) ")")]) (loop rest (cons (cons 'group inner) acc)))]
-        [(equal? (car ps) "[") (let-values ([(inner rest) (read (cdr ps) "]")]) (loop rest (cons (cons 'optional inner) acc)))]
-        [(equal? (car ps) "|") (loop (cdr ps) (cons "|" acc))]
-        [(regexp-match? #rx"^\"" (car ps)) (loop (cdr ps) (cons (string-append "'" (substring (car ps) 1 (sub1 (string-length (car ps)))) "'") acc))]
-        [(regexp-match? #px"^[a-z]" (car ps)) (loop (cdr ps) (cons (camel (car ps)) acc))]
-        [else (loop (cdr ps) (cons (car ps) acc))])))
-  (define-values (tree _rest) (read ps #f))
-  tree)
-
-;; written : (Listof Node) -> string
-(define (written ns)
-  (define (one n)
-    (cond [(string? n) n]
-          [(eq? (car n) 'group) (string-append "(" (written (cdr n)) ")")]
-          [(eq? (car n) 'optional)
-           (if (and (= (length (cdr n)) 1) (string? (cadr n))) (string-append (cadr n) "?") (string-append "(" (written (cdr n)) ")?"))]
-          [else (string-append (one (cadr n)) (caddr n))]))
-  (string-join (map one ns) " "))
-
-;; rule-trees : -> (Listof (cons name (Listof Node)))   every rule, by its ANTLR name, as a tree (what
-;; a generator of sentences walks: tests/grammar-corpus.rkt)
-(define (rule-trees)
-  (for/list ([r (in-list (grammar-rules))]) (cons (camel (car r)) (nodes (pieces (cdr r))))))
-
-;; rule->antlr : (cons name body) -> (cons name body)   a brag rule as an ANTLR parser rule
-(define (rule->antlr r)
-  (cons (camel (car r)) (written (nodes (pieces (cdr r))))))
+;; read-antlr-grammar : string -> (values Grammar (Listof Rule) (Listof (cons symbol Re)))
+;; an ANTLR grammar's text read back into the two definitions it was made from: the parser rules
+;; as a Grammar (uncut: ANTLR has no cut), and the lexer rules and fragments of lexical.rkt. What
+;; the lexer rules' own lines do not say is told by the parser rules: a token no rule of the
+;; parser names is text that is an error (UNCLOSED_COMMENT), and the marks are the tokens the
+;; parser names by their own text.
+(define (read-antlr-grammar text)
+  (define g (read-antlr-parser text))
+  (define-values (stated fragments) (read-lexer-rules (string-split text "\n")))
+  ;; named : Expr -> (Listof (U symbol string))   the tokens an expression names
+  (define (named e)
+    (cond [(or (symbol? e) (string? e)) (list e)]
+          [(eq? (car e) 'rule) '()]
+          [else (append-map named (cdr e))]))
+  (define used (remove-duplicates (append-map (lambda (p) (named (prod-expr p))) g)))
+  (values g
+          (append (for/list ([m (in-list (sort (filter string? used) string<?))]) (rule m m 'mark))
+                  (for/list ([r (in-list stated)])
+                    (if (and (eq? (rule-kind r) 'token) (not (memq (rule-name r) used)))
+                        (rule (rule-name r) (rule-re r) 'error)
+                        r)))
+          fragments))
 
 ;; antlr-grammar-text : -> string   the whole grammar file
 (define (antlr-grammar-text)
-  (define parser-rules (map rule->antlr (grammar-rules)))
-  (define width (apply max (map (lambda (r) (string-length (car r))) parser-rules)))
-  (define (pad name) (string-append name (make-string (- width (string-length name)) #\space)))
   (string-append
    (string-join
     (list
@@ -121,9 +86,8 @@
      "")
     "\n")
    "\n"
-   (apply string-append
-          (for/list ([r (in-list parser-rules)] [i (in-naturals)])
-            (format "~a : ~a~a ;\n" (pad (car r)) (cdr r) (if (zero? i) " EOF" ""))))
+   (string-join (write-antlr-parser (uncut (brag-grammar))) "\n")
+   "\n"
    "\n// ---- lexer rules: parser/lexical.rkt. The longest match is the token; of two rules that\n"
    "// match the same text, the earlier. The marks ( ) [ ] { } , : ; are tokens by their own text.\n\n"
    (string-join (lexer-rules-text) "\n")
@@ -135,14 +99,16 @@
 
 (module+ test
   (require rackunit)
-  (check-equal? (camel "sof-file") "sofFile")
-  (check-equal? (rule->antlr '("sof-file" . "(view /\";\")* [view]")) '("sofFile" . "(view ';')* view?"))
-  (check-equal? (rule->antlr '("array" . "/\"[\" [value (/\",\" value)*] /\"]\"")) '("array" . "'[' (value (',' value)*)? ']'"))
-  (check-equal? (rule->antlr '("group" . "\"(\" inner* \")\" | \"[\" inner* \"]\" | \"{\" inner* \"}\""))
-                '("group" . "'(' inner* ')' | '[' inner* ']' | '{' inner* '}'"))
-  (check-equal? (rule->antlr '("union" . "/\"(\" select (/UNION /ALL select)+ /\")\"")) '("union" . "'(' select (UNION ALL select)+ ')'"))
-  (check-equal? (rule->antlr '("collection" . "[NOT] COLLECTION")) '("collection" . "NOT? COLLECTION"))
-  (check-true (pair? (grammar-rules)))
-  (for ([r (in-list (map rule->antlr (grammar-rules)))])
-    (check-false (member (car r) antlr-reserved) (format "the rule ~a is a word ANTLR keeps" (car r))))
-  (check-equal? (car (car (grammar-rules))) "sof-file"))
+  (define g (brag-grammar))
+  (check-equal? (prod-name (car g)) "sof-file")
+  (for ([p (in-list g)])
+    (check-false (member (camel (prod-name p)) antlr-reserved) (format "the rule ~a is a word ANTLR keeps" (prod-name p)))
+    (check-equal? (decamel (camel (prod-name p))) (prod-name p)))
+  ;; the file's text read back is the two definitions
+  (define-values (parser-rules lexer-rules lexer-fragments) (read-antlr-grammar (antlr-grammar-text)))
+  (check-equal? parser-rules (uncut g))
+  (check-equal? lexer-fragments fragments)
+  (define (marks rs) (sort (for/list ([r (in-list rs)] #:when (eq? (rule-kind r) 'mark)) (rule-name r)) string<?))
+  (define (others rs) (filter (lambda (r) (not (eq? (rule-kind r) 'mark))) rs))
+  (check-equal? (marks lexer-rules) (marks rules))
+  (check-equal? (others lexer-rules) (others rules)))

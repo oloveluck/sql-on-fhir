@@ -112,6 +112,6 @@
    (printf "  ANTLR: ~a texts, the same tokens on ~a; of the ~a that are tokens throughout, the brag parser reads ~a (ANTLR's nests the rules the same way in ~a) and refuses ~a\n"
            (length texts) same-tokens lexed read same-tree (- lexed read))
    ;; LANGUAGE.md, section 10, says these numbers
-   (check-equal? (list (length texts) same-tokens lexed read same-tree) '(8498 8498 7016 2119 2119))
+   (check-equal? (list (length texts) same-tokens lexed read same-tree) '(8556 8556 7085 2147 2147))
    (check-true (> lexed 6000))
    (check-true (> read 1800))])

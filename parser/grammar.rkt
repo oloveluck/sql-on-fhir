@@ -6,6 +6,9 @@
 ;
 ; Upper-case names are tokens: the keywords, and WORD MEMBER NUMBER STRING QUOTED BACKTICK ATLIT
 ; SYMBOL EQ (lexical.rkt defines each; SqlOnFhir.g4 is this grammar and those tokens for ANTLR).
+; This file, LANGUAGE.md's section 4 and SqlOnFhir.g4 are one grammar in three notations
+; (notation.rkt reads and writes each; tests/grammar-test.rkt holds them equal): after a change
+; here, `racket parser/antlr.rkt` and the document's block.
 ; A `/` before a token drops it from the tree (it is still required in the text).
 
 sof-file    : (view /";")* [view]
