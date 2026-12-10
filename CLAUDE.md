@@ -433,3 +433,66 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
   (fhir4ds: 144 of 144). A cell's number is compared by its value (`norm`: 5 and 5.0 are one JSON
   number, as the suite's own JavaScript runner compares them); it told an exact integer from a
   decimal, which failed fhir4ds on one test and no test of this engine. 144/144, 1,593 tests.
+
+- **Views through the Core IR** (2026-12-10; the fhir repository's `docs/core-ir.md` phase 3;
+  EXPERIMENTS.md). The owner: "continue optimizing the languages". Opt-in: `SQL_ON_FHIR_ENGINE=ir`
+  (view.rkt `current-view-engine`; the engine stays the default). Measured FIRST (EXPERIMENTS.md,
+  "Where a view's time goes"): of a run in memory reading the lazy nodes is ~40%, FHIRPath ~45%
+  (already ir-closure with its passes), the engine's own loops, products and per-path calls ~15%; a
+  command over files is mostly reading JSON text; one function, getReferenceKey, was a third of
+  FHIRPath's share (two regular expressions). So the route is built to be level, and to win where
+  the measurement said.
+  - **The IR** (fhir/ir/ast, check, address, print; IR version 4): `row-program` (Params Type
+    Wheres Rows), Rows = `rows-columns` (`row-column` name Expr collection?), `rows-for`
+    (`iter-each` Expr OrNull | `iter-repeat` (Expr …)), `rows-product`, `rows-union`, `rows-null`
+    (the one row of a forEachOrNull over no item). The verifier holds every path in the program's
+    frame, a row's column names unique, a union's branches and a null row of one shape.
+  - **ir/lower.rkt**: view.rkt's plan (`(submod "view.rkt" plan)`: `compile-view` with every refusal
+    the engine makes) lowered: every path is FHIRPath's own lowering (`fhirpath/ir` `lowered`) of
+    the AST the engine runs (one per text: view.rkt `ast-of`), for the focus's type — the view's
+    type for its own resources, where FHIRPath's static pass is asked at lowering (a refusal is
+    `fp.fail` with its kind and message); the type ir/types infers for a forEach's items (a complex
+    type, else none) and none for a repeat's, the static pass asked of each item's own type when it
+    runs (`sof.checked`, ir/catalogue.rkt: an item may be of a type built on the one inferred, and
+    contained resources are only `Resource`); a null row's paths for no type and unchecked, as the
+    engine evaluates them. Lowering never raises.
+  - **ir/run.rkt**: `sof-tree` (the reference: the Rows walked, paths by ir-tree) and `sof-closure`
+    (staged: the Rows compiled to closures once, paths by ir-closure), registered with fhir/ir/backend,
+    rows pushed to a sink. The semantics are the engine's rule for rule (its header lists them): an
+    iteration's path reads "no element" as no items; a null row reads an error as none and several as
+    the first; a path's root is its focus (%resource in a forEach is the item); every row-set of a
+    product is computed before they are combined (the error rule: a later part's error is raised
+    whatever an earlier part gave — streaming the product would reorder errors); a partial row
+    carries its names, joined by `append` as the engine's (built at the end it was 12 times slower
+    on a 610,890-row view the generator found).
+  - **ir.rkt**: a view node's program compiled is kept with the node (ephemeron, per back end and
+    passes, emptied when the type registry moves), verified once when made; a new node pays ~25 µs
+    of lowering, verifying and staging (the engine compiles a view at every call too, ~10 µs).
+  - **ir/passes.rkt, `refkey`** (the one row pass kept): getReferenceKey's rewrite writes
+    `matches('^T/[^/]+$')` and `replaceMatches('^[^/]+/', '')`; each is replaced in place by
+    `sof.reference-of?` / `sof.reference-id`, the same operand read as FHIRPath reads a string, the
+    work done by string operations (tests/ir-native-test.rkt: equal to the regular expressions on
+    every string of up to six of nine characters, 597,871). fhirpath's functions.rkt exports `str1`
+    in its unchecked submodule for them.
+  - **Held** (tests/ir-harness.rkt, through fhir/ir/harness; arms engine, engine with no FHIRPath
+    pass, sof-tree, sof-closure, each with every pass): rows, column order, errors (kind and message)
+    equal; the reads (what each node's lenient read left out of what was read: the read log's
+    material) equal arm for arm, with the passes off and on. tests/ir-test.rkt (R6): the shared
+    suite's 143 views, 10 written cases (contained resources, choices, %resource in a forEach, a null
+    row of several items), the IG's 10 examples, LANGUAGE.md's 13, 400 views grown at random
+    (tests/ir-generate.rkt, `smaller` for shrinking) over the suite's resources and US Core's with
+    damaged copies (dates off the calendar, unknown elements) so the reads have something to say;
+    the eCQM views as R6 through `$sql-run` in every format with their unread notes (12): the dump
+    byte-identical. tests/ir-r4-test.rkt the same as R4. One-off: 29,999 generated views, 0 differ.
+    ir/lower.rkt's own tests pin the shapes (what is checked statically, what at run time).
+    tests/mutation.rkt (not run by raco test): 40 mutants, 38 killed, 2 shown equivalent.
+  - **Measured** (tests/bench.rkt; EXPERIMENTS.md has the table; 25 rounds, arms
+    alternated in one process, least CPU time outside collection, on a machine shared with other
+    agents' builds): with the same view nodes the IR route with `refkey` is ~20% faster than the
+    engine on views that call getReferenceKey (eCQM 41 -> 32 ms, wide 55 -> 44), ~10% without the
+    pass, 19 -> 12 ms on the suite's small inputs; with each view read anew it is 5% and 19% faster
+    on those, and slower on the suite (18 -> 43 ms: ~25-35 µs a new view for lowering, verifying
+    and staging). FHIRPath's four passes change nothing measurable on either route.
+  - Not built, with the reason in EXPERIMENTS.md: streaming a product's rows to the sink (the error
+    rule), hoisting wheres or computing columns once per focus (both already so), skipping a forEach
+    whose path the resource lacks (its navigation is one field look-up).

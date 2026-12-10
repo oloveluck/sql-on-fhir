@@ -18,4 +18,4 @@
 (define scribblings '(("scribblings/sql-on-fhir.scrbl" ())))
 (define raco-commands
   '(("sql-on-fhir" (submod sql-on-fhir/cli main) "run views (source text or ViewDefinitions) over FHIR data; compile and decompile them; list what the package does; the shared test suite; regenerate the model from the IG package" #f)))
-(define test-omit-paths '("tests/vendor" "spec" "scribblings"))
+(define test-omit-paths '("tests/vendor" "spec" "scribblings" "tests/bench.rkt" "tests/mutation.rkt"))

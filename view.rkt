@@ -69,6 +69,8 @@
   [eval-view    (-> fhir? (listof fhir?) (listof list?))]
   ;; view-columns : the view's column names, in declaration order
   [view-columns (-> fhir? (listof symbol?))]
+  ;; what runs a view: 'engine (this module's) or 'ir (the Core IR's back ends)
+  [current-view-engine (parameter/c (or/c 'engine 'ir))]
   ;; a view refused before any data is read (the message says why); `path` is the path's text when
   ;; the problem is one path's syntax, else #f
   [struct (exn:fail:view exn:fail) ([message string?] [continuation-marks continuation-mark-set?] [path (or/c string? #f)])]
@@ -79,6 +81,11 @@
   [rewrite-sof  (-> any/c any/c)]))
 
 (struct view (type consts wheres selects))
+;; plan : the compiled View and what turns an item into a cell, for the Core IR route (ir/lower.rkt,
+;; ir/run.rkt), which lowers the same plan the engine runs
+(module+ plan
+  (provide (struct-out view) (struct-out sel) (struct-out each) (struct-out repeat) (struct-out col)
+           (struct-out expr) compile-view sel-names item->jsexpr ast-of))
 (struct sel (iteration columns selects unions))
 (struct each (expr or-null?))
 (struct repeat (exprs))
@@ -137,8 +144,19 @@
 (define (compile-path text owner)
   (unless (string? text) (refuse #f "~a has no `path`" owner))
   (cond [(path-syntax-problem text) => (lambda (problem) (refuse text "~a" problem))])
-  (define ast (rewrite-sof (parse-fhirpath text)))
+  (define ast (ast-of text))
   (expr text ast (make-hasheq) (fhirpath-procedure ast #f)))
+
+;; ast-of : String -> AST   a path that parses, parsed and the IG's functions rewritten: one AST per
+;; text, so what FHIRPath keeps per AST (by identity: its static verdicts, its lowered programs) is
+;; kept from one view's compiling to the next (`rewrite-sof` builds a new AST each time it is asked)
+(define asts (make-hash))
+(define (ast-of text)
+  (or (hash-ref asts text #f)
+      (let ([ast (rewrite-sof (parse-fhirpath text))])
+        (when (> (hash-count asts) 4096) (hash-clear! asts))   ; bounded: paths are data
+        (hash-set! asts text ast)
+        ast)))
 
 ;; path-syntax-problem : string -> string | #f   what is wrong with a path's syntax, as a sentence
 ;; (#f: it is FHIRPath). The `#lang sql-on-fhir` reader asks it of every path a file writes.
@@ -159,7 +177,21 @@
     valuePositiveInt valueString valueTime valueUnsignedInt valueUri valueUrl valueUuid))
 
 ;; ---- entry ------------------------------------------------------------------
+;; current-view-engine : (parameter 'engine | 'ir)   what runs a view: this module's engine (the
+;; default), or the plan lowered to the Core IR and run by its back ends (sql-on-fhir/ir;
+;; SQL_ON_FHIR_ENGINE=ir sets it for a process). Both answer the same rows and raise the same errors.
+(define current-view-engine
+  (make-parameter (if (equal? (getenv "SQL_ON_FHIR_ENGINE") "ir") 'ir 'engine)))
 (define (eval-view node resources)
+  (if (eq? (current-view-engine) 'ir)
+      ((ir-eval-view) node resources)
+      (engine-eval-view node resources)))
+;; ir-eval-view : -> (node resources -> rows)   sql-on-fhir/ir's, loaded when first asked (it requires
+;; this module's plan, so it cannot be required here)
+(define ir-eval-view
+  (let ([f #f]) (lambda () (or f (begin (set! f (dynamic-require 'sql-on-fhir/ir 'ir-eval-view)) f)))))
+;; engine-eval-view : node resources -> rows   this module's engine
+(define (engine-eval-view node resources)
   (define v (compile-view node))
   (define consts (view-consts v))
   (append*
