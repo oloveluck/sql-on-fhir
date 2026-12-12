@@ -435,8 +435,9 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
   decimal, which failed fhir4ds on one test and no test of this engine. 144/144, 1,593 tests.
 
 - **Views through the Core IR** (2026-12-10; the fhir repository's `docs/core-ir.md` phase 3;
-  EXPERIMENTS.md). The owner: "continue optimizing the languages". Opt-in: `SQL_ON_FHIR_ENGINE=ir`
-  (view.rkt `current-view-engine`; the engine stays the default). Measured FIRST (EXPERIMENTS.md,
+  EXPERIMENTS.md). The owner: "continue optimizing the languages". Opt-in when built
+  (`SQL_ON_FHIR_ENGINE=ir`, view.rkt `current-view-engine`); the default behind a tier since
+  2026-12-12 (the last entry). Measured FIRST (EXPERIMENTS.md,
   "Where a view's time goes"): of a run in memory reading the lazy nodes is ~40%, FHIRPath ~45%
   (already ir-closure with its passes), the engine's own loops, products and per-path calls ~15%; a
   command over files is mostly reading JSON text; one function, getReferenceKey, was a third of
@@ -496,3 +497,48 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
   - Not built, with the reason in EXPERIMENTS.md: streaming a product's rows to the sink (the error
     rule), hoisting wheres or computing columns once per focus (both already so), skipping a forEach
     whose path the resource lacks (its navigation is one field look-up).
+
+- **The route through the Core IR is the default, once a process has earned it** (2026-12-12; the
+  owner: "Now make the views and maps IR routes the default"; EXPERIMENTS.md, "The default, behind
+  a tier"). `current-view-engine` is `'tiered` unless `SQL_ON_FHIR_ENGINE` names `engine` (view.rkt's
+  own, the reference the route is held to) or `ir` (the route from the first view).
+  - **Measured first**: flipped outright, the route made short processes slower. Its modules with
+    FHIRPath's IR are 37 files and 2 MB of compiled code, 60 to 100 ms of a process that has loaded
+    none of it (`raco sql-on-fhir tck` 605 -> 792 ms; one view over 267 files 928 -> 1,051 ms), and
+    a view's program made anew costs about 35 µs more than the engine's plan, where the route saves
+    3 to 4 µs a resource.
+  - **The rule** (view.rkt `eval-view`, `asked`, `current-view-compile-after`,
+    `current-view-least-call`): the engine until the process's views have been asked of 1,000
+    resources (`SQL_ON_FHIR_COMPILE_AFTER`); from then on the route for a call of 16 resources or
+    more, the engine for a smaller one. A count of WORK, the same from run to run, and per process,
+    as the validator's is: what the count pays for is loaded once a process. The second number is
+    what a view's own program costs to make: `$sql-run` reads its view anew at every call, and a
+    call of a two-column view over three inline resources is 120 µs by the engine, 140 by the
+    route, 116 to 122 by the default. ir.rkt is named by a runtime module path and loaded
+    in view.rkt's own namespace (it was a `dynamic-require` by name in the caller's namespace, which
+    a standalone build did not carry).
+  - **Held**: the harness's arm `tiered` (tests/ir-harness.rkt) runs `eval-view` on both sides of
+    the switch — a budget nothing reaches, then none and a least call of none — and the two results must be one, compared
+    with the engine's like every arm's; its reads are held as the +passes arms' are (the fuse pass
+    lets a prepared `first()` stop early: on the IG's ShareablePatientDemographics the two sides
+    read differently, as the +passes arms always have). `raco test -p sql-on-fhir` 1,895 under the
+    default, `SQL_ON_FHIR_ENGINE=engine`, `=ir` and `SQL_ON_FHIR_COMPILE_AFTER=0`; the suite 144/144;
+    fhir-mcp 1,545, fhir-api 488 and fhir-examples 5,209 under the default and with the budget 0.
+    The standalone `sql-on-fhir` built and run with the sources hidden gives the same output on
+    both sides of the switch.
+  - **Measured** (one machine; the family of 2026-12-09 / the engine today / the default / the
+    route at once): five views over the eCQM patients 2.45 / 2.06 / 1.21 / 1.14 ms; two wide ones
+    over 2,860 resources 46.5 / 33.8 / 24.6 / 23.1 ms. Whole commands, CPU, the least of fifteen
+    (default / engine / at once): `raco sql-on-fhir tck` 598 / 600 / 784 ms; `run` of a view over
+    267 files 952 / 925 / 1,045 (run again: 903 by default, 886 by the engine, 907 with the switch
+    never taken — noise); over 2,120 files 1,185 / 1,200 / 1,215. tests/bench.rkt (engine / at
+    once / default): ecqm 37 / 26 / 27 ms, wide 51 / 41 / 40, the suite's small calls with each view
+    read anew (`BENCH_NEW_VIEWS=1`) 23 / 46 / 25.
+  - **What the default leaves on the table**: a view NODE its caller keeps and asks of two or three
+    resources at a time is twice as fast by the route (the suite with the same nodes: 23 -> 11 ms)
+    and stays the engine's. Taking it needs a count per node beside the two numbers; no caller of
+    the family does that (`$sql-run` reads its view at every call, a workspace runs a view over all
+    its data).
+  - What a caller may see: the engine's paths are FHIRPath's own tier (walked at first), the
+    route's are prepared at once, so a view's notes on unread values may name more for a process's
+    first resources than later — the caveat fhirpath's tier already carries.

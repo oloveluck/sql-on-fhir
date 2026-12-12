@@ -17,6 +17,11 @@
 ;;;   sof-tree          the row-program on the reference back end, no pass of either kind
 ;;;   sof-closure       the row-program staged, no pass
 ;;;   sof-tree+passes sof-closure+passes   every FHIRPath pass on every path, every row pass
+;;;   tiered            `eval-view` as a program has it by default, on both sides of its switch: with
+;;;                     a budget nothing reaches (the engine's side) and with none, for a call of any
+;;;                     size (the row-program's),
+;;;                     every pass in force; the two RESULTS must be one (the reads of the row-
+;;;                     program's side are held as the +passes arms' are)
 ;;; The RESULTS of every arm must be the engine's. The READS: sof-tree and sof-closure must read what
 ;;; engine/none reads, the +passes arms what engine reads (`read-differences` counts the cases that
 ;;; do not, by arm).
@@ -31,7 +36,8 @@
                   difference difference-label difference-arm difference-reference difference-got shrink)
          (only-in fhirpath/error exn:fp? exn:fp-kind)
          (only-in fhirpath/ir/optimize current-ir-passes pass-order)
-         (only-in sql-on-fhir/view eval-view current-view-engine exn:fail:view?)
+         (only-in sql-on-fhir/view eval-view current-view-engine current-view-compile-after current-view-least-call
+                  exn:fail:view?)
          (only-in sql-on-fhir/ir current-ir-arm view-program)
          (only-in sql-on-fhir/ir/run row-problems)
          (only-in sql-on-fhir/ir/passes current-row-passes row-pass-order)
@@ -46,7 +52,7 @@
 (struct vcase (label view resources) #:transparent)
 
 ;; all-arms : (listof Arm)   the reference first
-(define all-arms '(engine sof-tree sof-closure sof-tree+passes sof-closure+passes engine/none))
+(define all-arms '(engine sof-tree sof-closure sof-tree+passes sof-closure+passes engine/none tiered))
 (define all-fhirpath-passes (map car pass-order))
 (define (all-row-passes) (pass-names row-pass-order))
 
@@ -60,7 +66,7 @@
 ;; arm-passes : Arm -> (values (listof Symbol) (listof Symbol))   the FHIRPath and row passes it runs
 (define (arm-passes arm)
   (case arm
-    [(engine sof-tree+passes sof-closure+passes) (values all-fhirpath-passes (all-row-passes))]
+    [(engine sof-tree+passes sof-closure+passes tiered) (values all-fhirpath-passes (all-row-passes))]
     [else (values '() '())]))
 
 ;; result-of : (-> Rows) -> Result
@@ -69,14 +75,27 @@
                                                (exn-message e)))])
     (list 'rows (thunk))))
 
-;; run-arm : Arm view-node (listof JSON) -> Outcome
+;; engine-of : Arm -> 'engine | 'ir     back-end-of : Arm -> 'sof-tree | 'sof-closure
+(define (engine-of arm) (if (memq arm '(engine engine/none)) 'engine 'ir))
+(define (back-end-of arm) (if (memq arm '(sof-tree sof-tree+passes)) 'sof-tree 'sof-closure))
+
+;; run-arm : Arm view-node (listof JSON) -> Outcome   (the tiered arm: both sides of its switch)
 (define (run-arm arm view resources)
+  (cond [(eq? arm 'tiered)
+         (define engine-side (parameterize ([current-view-compile-after (expt 10 15)]) (run-once arm 'tiered view resources)))
+         (define ir-side (parameterize ([current-view-compile-after 0] [current-view-least-call 0]) (run-once arm 'tiered view resources)))
+         (if (equal? (car engine-side) (car ir-side))
+             ir-side
+             (list (list 'the-tier-disagrees-with-itself (car engine-side) (car ir-side)) '()))]
+        [else (run-once arm (engine-of arm) view resources)]))
+;; run-once : Arm Engine view-node (listof JSON) -> Outcome
+(define (run-once arm engine view resources)
   (define nodes (fresh resources))
   (define-values (fp rows) (arm-passes arm))
   (define result
     (parameterize ([current-ir-passes fp] [current-row-passes rows]
-                   [current-view-engine (if (memq arm '(engine engine/none)) 'engine 'ir)]
-                   [current-ir-arm (if (memq arm '(sof-tree sof-tree+passes)) 'sof-tree 'sof-closure)])
+                   [current-view-engine engine]
+                   [current-ir-arm (back-end-of arm)])
       (result-of (lambda () (eval-view view nodes)))))
   (list result (for/list ([n (in-list nodes)]) (node-drops n #:read-only? #t))))
 
@@ -130,8 +149,8 @@
 (define (operations-dump arm views resources version-name)
   (define-values (fp rows) (arm-passes arm))
   (parameterize ([current-ir-passes fp] [current-row-passes rows]
-                 [current-view-engine (if (memq arm '(engine engine/none)) 'engine 'ir)]
-                 [current-ir-arm (if (memq arm '(sof-tree sof-tree+passes)) 'sof-tree 'sof-closure)])
+                 [current-view-engine (engine-of arm)]
+                 [current-ir-arm (back-end-of arm)])
     (for*/list ([v (in-list views)] [fmt (in-list '("ndjson" "json" "csv" "fhir"))])
       (define-values (result notes)
         (with-unread v version-name

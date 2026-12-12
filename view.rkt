@@ -48,7 +48,8 @@
 ;;; `resource`. What depends on the data (a column with several values, a `where` that is no
 ;;; boolean, an unknown %constant) is an `exn:fail` when a resource meets it.
 
-(require racket/contract racket/match racket/list racket/string
+(require racket/contract racket/match racket/list racket/string racket/runtime-path
+         (for-syntax racket/base)
          (only-in fhir/model/node fhir? fhir-ref fhir-type)
          (only-in fhir/model/base primitive-type?)
          (only-in fhir/model/leaf pv)
@@ -69,8 +70,11 @@
   [eval-view    (-> fhir? (listof fhir?) (listof list?))]
   ;; view-columns : the view's column names, in declaration order
   [view-columns (-> fhir? (listof symbol?))]
-  ;; what runs a view: 'engine (this module's) or 'ir (the Core IR's back ends)
-  [current-view-engine (parameter/c (or/c 'engine 'ir))]
+  ;; what runs a view: 'engine (this module's), 'ir (the Core IR's back ends) or 'tiered (the
+  ;; engine for the process's first resources, the IR from then on: the default), and how many
+  [current-view-engine (parameter/c (or/c 'tiered 'engine 'ir))]
+  [current-view-compile-after (parameter/c exact-nonnegative-integer?)]
+  [current-view-least-call (parameter/c exact-nonnegative-integer?)]
   ;; a view refused before any data is read (the message says why); `path` is the path's text when
   ;; the problem is one path's syntax, else #f
   [struct (exn:fail:view exn:fail) ([message string?] [continuation-marks continuation-mark-set?] [path (or/c string? #f)])]
@@ -177,19 +181,55 @@
     valuePositiveInt valueString valueTime valueUnsignedInt valueUri valueUrl valueUuid))
 
 ;; ---- entry ------------------------------------------------------------------
-;; current-view-engine : (parameter 'engine | 'ir)   what runs a view: this module's engine (the
-;; default), or the plan lowered to the Core IR and run by its back ends (sql-on-fhir/ir;
-;; SQL_ON_FHIR_ENGINE=ir sets it for a process). Both answer the same rows and raise the same errors.
+;; current-view-engine : (parameter 'tiered | 'engine | 'ir)   what runs a view:
+;;   'engine  this module's engine: the reference the other route is held to (SQL_ON_FHIR_ENGINE=engine)
+;;   'ir      the plan lowered to a row-program of the Core IR and run by its back ends
+;;            (sql-on-fhir/ir), from the first view (SQL_ON_FHIR_ENGINE=ir)
+;;   'tiered  (the default) the engine until the process's views have been asked of
+;;            `current-view-compile-after` resources, and from then on the IR for a call of
+;;            `current-view-least-call` resources or more
+;; Both routes answer the same rows in the same order and raise the same errors (tests/ir-test.rkt
+;; holds every arm to the engine), so no answer depends on where the switch falls. What is READ of a
+;; resource can differ in one way: the route's paths are prepared at once, and a prepared `first()`
+;; or `exists()` stops where the engine's first evaluations of a path read on (fhirpath's tier).
 (define current-view-engine
-  (make-parameter (if (equal? (getenv "SQL_ON_FHIR_ENGINE") "ir") 'ir 'engine)))
+  (make-parameter (let ([v (getenv "SQL_ON_FHIR_ENGINE")])
+                    (cond [(equal? v "ir") 'ir] [(equal? v "engine") 'engine] [else 'tiered]))))
+;; current-view-compile-after : (parameter Natural)   the resources a process's views are asked of
+;; before the IR's route is taken (SQL_ON_FHIR_COMPILE_AFTER). The route saves a few microseconds a
+;; resource and costs its modules loaded once a process and each view's program made: a command
+;; that runs one view over some hundreds of resources is quicker by the engine.
+(define current-view-compile-after
+  (make-parameter (let ([n (let ([v (getenv "SQL_ON_FHIR_COMPILE_AFTER")]) (and v (string->number v)))])
+                    (if (exact-nonnegative-integer? n) n 1000))))
+;; current-view-least-call : (parameter Natural)   the resources a call holds before the IR's route
+;; is worth taking for it: a view node's program made anew (lowered, verified, staged) costs what a
+;; dozen resources save, and a caller may read its view anew at every call (`$sql-run` does).
+(define current-view-least-call (make-parameter 16))
+;; asked : the resources this process's views have been asked of so far: a count of WORK, the same
+;; from run to run (a clock would not be)
+(define asked 0)
 (define (eval-view node resources)
-  (if (eq? (current-view-engine) 'ir)
-      ((ir-eval-view) node resources)
-      (engine-eval-view node resources)))
-;; ir-eval-view : -> (node resources -> rows)   sql-on-fhir/ir's, loaded when first asked (it requires
-;; this module's plan, so it cannot be required here)
+  (case (current-view-engine)
+    [(engine) (engine-eval-view node resources)]
+    [(ir) ((ir-eval-view) node resources)]
+    [else
+     (define n (length resources))
+     (set! asked (+ asked n))
+     (if (and (>= asked (current-view-compile-after)) (>= n (current-view-least-call)))
+         ((ir-eval-view) node resources)
+         (engine-eval-view node resources))]))
+;; ir-eval-view : -> (node resources -> rows)   sql-on-fhir/ir's, loaded when a view is first run by
+;; it (it requires this module's plan, so it cannot be required here), in this module's own
+;; namespace whatever namespace the caller is in; a runtime module path, so a standalone build
+;; carries it
+(define-runtime-module-path-index ir-module "ir.rkt")
 (define ir-eval-view
-  (let ([f #f]) (lambda () (or f (begin (set! f (dynamic-require 'sql-on-fhir/ir 'ir-eval-view)) f)))))
+  (let ([f #f])
+    (lambda ()
+      (or f (begin (set! f (parameterize ([current-namespace (variable-reference->empty-namespace (#%variable-reference))])
+                             (dynamic-require ir-module 'ir-eval-view)))
+                   f)))))
 ;; engine-eval-view : node resources -> rows   this module's engine
 (define (engine-eval-view node resources)
   (define v (compile-view node))

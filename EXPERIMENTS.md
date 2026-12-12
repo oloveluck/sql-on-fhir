@@ -125,3 +125,39 @@ What that says:
 - **The `ast-of` memo is an engine change**, not the IR's: the engine rewrote each path's text into
   an AST every time a view was compiled; it is remembered by the text now (bounded at 4,096), and
   both routes benefit. The engine arms above include it.
+
+## The default, behind a tier (2026-12-12)
+
+The owner asked for the route to be the default. Measured before flipping, a process that takes
+the route pays two fixed costs the per-resource saving (3 to 4 µs) has to earn back:
+
+| cost | size | earned back after |
+|---|---|---|
+| the route's modules and FHIRPath's IR loaded (37 files, 2 MB of code; with the collection it triggers) | 60–100 ms a process | some 20,000 resources if nothing else has loaded FHIRPath's IR; about 1,000 once FHIRPath's own tier has (then it is 4 ms) |
+| a view node's program made (lowered 9 µs, verified 9 µs, staged at its first run) | ~35 µs over the engine's plan | about ten resources |
+
+Flipped outright: `raco sql-on-fhir tck` 605 -> 792 ms, one view over 267 files 928 -> 1,051 ms.
+So `eval-view` is tiered by two numbers, one for each cost: the engine for a process's first 1,000
+resources (`SQL_ON_FHIR_COMPILE_AFTER`; by then FHIRPath's own tier has nearly always loaded its
+IR, which is most of the load), and after that the route for a call of 16 resources or more
+(`current-view-least-call`), the engine for a smaller one. `SQL_ON_FHIR_ENGINE=engine|ir` name one
+route.
+
+| workload (tests/bench.rkt, least of 9 rounds) | engine | route at once | default |
+|---|---|---|---|
+| ecqm, the same view nodes | 37 ms | 26 | 27 |
+| wide | 51 ms | 41 | 40 |
+| suite (two or three resources a call), the same view nodes | 24 ms | 11 | 23 |
+| suite, each view read anew (`BENCH_NEW_VIEWS=1`) | 23 ms | 46 | 25 |
+| one `$sql-run` of a two-column view over three inline resources | 120 µs | 136–142 | 116–122 |
+
+The first cut had the first number alone, and the fourth row was 47 ms by default: in a process
+past the budget, a view read anew for each small call paid 34 µs for a program it used once
+(`$sql-run` reads its view at every call: 15 to 20% of such a call). With the second number small
+calls stay the engine's. What that gives up is the third row's 11 ms: a node its caller KEEPS and
+asks of a few resources at a time would be twice as fast by the route. Telling the two apart needs
+a count per node; no caller in the family keeps a node for small calls, so it is not built.
+
+Whole commands (CPU, least of fifteen alternating runs; default / engine / at once): the suite
+598 / 600 / 784 ms; a view over 267 files 952 / 925 / 1,045 ms (with the switch never taken: 907,
+so the 27 ms is noise); over 2,120 files 1,185 / 1,200 / 1,215 ms.

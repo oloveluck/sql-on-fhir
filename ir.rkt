@@ -4,7 +4,8 @@
 ;;; `compile-view`, with every refusal the engine makes of a view) lowered to a row-program
 ;;; (ir/lower.rkt), verified, and run by a back end (ir/run.rkt), its rows pushed to a sink.
 ;;;
-;;; view.rkt's `eval-view` comes here when `current-view-engine` is 'ir (SQL_ON_FHIR_ENGINE=ir).
+;;; view.rkt's `eval-view` comes here once a process's views have been asked of a thousand resources
+;;; (`current-view-engine` 'tiered, the default), or from the first view (SQL_ON_FHIR_ENGINE=ir).
 ;;; Which back end, and which passes:
 ;;;   current-ir-arm   'sof-closure (default) | 'sof-tree     SQL_ON_FHIR_IR=tree|closure
 ;;;   the FHIRPath passes on every path: fhirpath's `current-ir-passes` (FHIRPATH_IR_PASSES)

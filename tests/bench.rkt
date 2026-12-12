@@ -46,12 +46,14 @@
 ;; ---- arms ---------------------------------------------------------------------------------------
 (define all-fp (map car fp-pass-order))
 (define (all-rows) (pass-names row-pass-order))
-;; arm-named : String -> Arm   engine | engine/none | ir | ir/none | tree | or the general form
+;; arm-named : String -> Arm   engine | tiered (the default of a program: the engine for a process's
+;; first thousand resources, then the IR) | engine/none | ir | ir/none | tree | or the general form
 ;; `<engine|ir|tree>:<FHIRPath passes>:<row passes>`, passes joined by `+`, `-` for none
 ;; (ir:types:- is the IR with FHIRPath's `types` alone, ir:-:refkey with the row pass alone)
 (define (arm-named n)
   (define (names t all) (cond [(equal? t "-") '()] [(equal? t "all") all] [else (map string->symbol (string-split t "+"))]))
   (cond [(equal? n "engine") (list n 'engine 'sof-closure all-fp (all-rows))]
+        [(equal? n "tiered") (list n 'tiered 'sof-closure all-fp (all-rows))]
         [(equal? n "engine/none") (list n 'engine 'sof-closure '() '())]
         [(equal? n "ir") (list n 'ir 'sof-closure all-fp (all-rows))]
         [(equal? n "ir/none") (list n 'ir 'sof-closure '() '())]
