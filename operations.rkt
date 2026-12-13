@@ -76,6 +76,10 @@
   ;; (a command line's, a workspace's), each read in the type its parameter declares; a value that
   ;; is none of its type is an exn:fail:user
   [text-parameters (-> hash? (listof (cons/c string? string?)) (or/c hash? #f))]
+  ;; library-parameter-values : Library Parameters|#f -> (hash name value)   the values a Parameters
+  ;; resource gives, each held to the type its parameter declares (as `$sql-run` holds them); a
+  ;; value of another type, or a name the Library does not declare, is an exn:fail:operation
+  [library-parameter-values (-> hash? (or/c hash? #f) hash?)]
   ;; the parameters a Library declares that are not among the names given (each is NULL in the SQL)
   [parameters-not-given (-> hash? (listof string?) (listof (cons/c string? string?)))]
   ;; a ViewDefinition over the data source (or the resources given) -> its rows, each a hash column -> value
@@ -358,6 +362,10 @@
     (when problem
       (operation-error (code:issue-type "invalid") "`parameters`: `~a` is declared ~a, and ~s ~a" name type value problem))
     (values name value)))
+
+;; library-parameter-values : Library Parameters|#f -> (hash name value)
+(define (library-parameter-values library given)
+  (if given (parameter-values (library->artifact library) (hash "parameters" (list given))) (hash)))
 
 ;; value-problem : type-name value -> string | #f   why a value is none of its declared FHIR type
 ;; (the type's own constructor decides: a date's pattern and calendar, an integer's range), #f

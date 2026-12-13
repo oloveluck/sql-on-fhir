@@ -205,6 +205,10 @@
     (define-values (stmts notes)
       (for/fold ([ss '()] [ns '()] #:result (values (reverse ss) ns)) ([r (in-list ranges)] [n (in-naturals 1)])
         (define-values (s more) (statement-of text source all n r whole?))
+        ;; a query of a file of several statements is named by its own `@name` (the file's name
+        ;; names one query: it wrote `name: null` before)
+        (unless (or whole? (stmt-name s))
+          (problem (stmt-first s) "a file of several statements names each query: -- @name: <its name> before it"))
         (when (and (stmt-name s) (findf (lambda (o) (equal? (stmt-name o) (stmt-name s))) ss))
           (if (stmt-name-tok s)
               (problem (stmt-name-tok s) "two statements are called `~a`" (stmt-name s))
@@ -397,7 +401,9 @@
     (check-equal? (problem-of "CREATE VIEW v AS SELECT a FROM t WHERE b = :b")
                   '(1 44 "the SQL reads `:b`: a SQL view takes no parameters (a query does: -- @param: b string)"))
     (check-equal? (problem-of "SELECT p.nmae( FROM fhir.Patient p") '(1 14 "this `(` is not closed"))
-    (check-equal? (problem-of "CREATE VIEW v AS SELECT 1;\nCREATE VIEW v AS SELECT 2") '(2 13 "two statements are called `v`")))
+    (check-equal? (problem-of "CREATE VIEW v AS SELECT 1;\nCREATE VIEW v AS SELECT 2") '(2 13 "two statements are called `v`"))
+    (check-equal? (problem-of "CREATE VIEW v AS SELECT 1;\nSELECT * FROM v")
+                  '(2 1 "a file of several statements names each query: -- @name: <its name> before it")))
 
   (test-case "the annotations' own notes are warnings"
     (define-values (_ notes) (compile-sql "-- @colour: blue\nSELECT 1"))
@@ -406,7 +412,7 @@
   (test-case "back to SQL, and compiled again it is the Library"
     (define q (library-of "/*\n@name: q\n*/\n-- @param: n integer\nSELECT :n AS n\n"))
     (check-equal? (library-of (library->sql q)) q)
-    (define v (car (sql->resources "CREATE VIEW names AS SELECT id FROM t;\nSELECT * FROM names")))
+    (define v (car (sql->resources "CREATE VIEW names AS SELECT id FROM t;\n-- @name: all_names\nSELECT * FROM names")))
     (check-regexp-match #rx"`url`" (with-handlers ([exn:fail:artifact? exn-message]) (library->sql v)))
     (check-equal? (library->sql (hash-remove v 'url)) "CREATE VIEW names AS\nSELECT id FROM t")
     (check-equal? (library-of (library->sql (hash-remove v 'url))) (hash-remove v 'url))))

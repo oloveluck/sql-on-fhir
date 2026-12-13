@@ -890,7 +890,8 @@ says where each of its tables is.
 
 ### 11.5 Several statements
 
-Statements are separated by `;`. Each has the annotations of its own comments. A view another
+Statements are separated by `;`. Each has the annotations of its own comments, and each query
+says its name (`@name`): the file's name names one query alone. A view another
 statement reads is said to be at `http://example.org/Library/<name>` (or the base a caller gives).
 
 ```sql-file

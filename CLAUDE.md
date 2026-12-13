@@ -650,5 +650,9 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
     '$sql-run' --operation '$sql-export'`.
   - Not done, named: a server reads each table's resources whole for every call (no rows kept with
     the store, no `patient` pushed into the store's index); `$sql-export` answers at once (no
-    `location` to poll); the agent workspace's `.sql` files are still its own SQL (`fhir.<Type>`
-    is no table there).
+    `location` to poll).
+  - Then (the same day): the agent workspace's `.sql` files are compiled by `script.rkt` (the fhir
+    repository's CLAUDE.md, "The agent workspace's `.sql` files are SQL on FHIR's"). For it:
+    `operations.rkt` exports `library-parameter-values` (a Parameters held to a Library's declared
+    types, as `$sql-run` holds them), and `compile-sql` refuses a query with no `@name` in a file of
+    several statements (it wrote `name: null`; LANGUAGE.md 11.5 says so).
