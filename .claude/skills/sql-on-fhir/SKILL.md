@@ -1,6 +1,6 @@
 ---
 name: sql-on-fhir
-description: Write, check and run SQL on FHIR views and SQL queries (ViewDefinitions, SQLQuery and SQLView Libraries) without an MCP server — `raco sql-on-fhir run` (a view over a directory, Bundle or resource, as CSV, NDJSON, JSON or FHIR Parameters), `#lang sql-on-fhir` modules, `$sql-run`/`$sql-export` as operations, `view-rows` from Racket, the shared test suite, and regenerating the model from the IG package. Use when writing or debugging a *.view.json ViewDefinition, flattening FHIR resources into a table, or working on the view engine.
+description: Write, check and run SQL on FHIR views (.sof, ViewDefinitions) and SQL queries (.sql, compiled to SQLQuery and SQLView Libraries) without an MCP server — `raco sql-on-fhir compile|run` (a view over a directory, Bundle or resource, as CSV, NDJSON, JSON or FHIR Parameters), `#lang sql-on-fhir` modules, `$sql-run`/`$sql-export` as operations, `view-rows` from Racket, the shared test suite, and regenerating the model from the IG package. Use when writing or debugging a *.view.json ViewDefinition, flattening FHIR resources into a table, or working on the view engine.
 ---
 
 # SQL on FHIR without MCP
@@ -23,33 +23,35 @@ and worked example, and the common problems (that guide is what fhir-mcp serves 
    writes `dir/patients.view.json`; `raco sql-on-fhir decompile patients.view.json` goes back. A
    ViewDefinition as JSON runs the same way as the text. A mistake in the text is one line with its
    place, exit 1: ``patients.sof:2:3: this column needs a name: write `name.family AS <name>` ``.
-   **Or ask the question in one statement**, a query that names the resources as tables (no view
-   is written; `guide.md`, "Queries"):
+   **Or ask the question in SQL**, a `.sql` file whose tables are the resources themselves (no
+   view is written; `guide.md`, "Queries"; `LANGUAGE.md`, section 11):
    ```
-   CREATE QUERY hba1c_by_sex (code string) AS
+   -- @name: hba1c_by_sex
+   -- @param: code string
    SELECT p.gender AS sex, count(*) AS tests, avg(o.value.ofType(Quantity).value) AS mean
    FROM fhir.Patient p
    JOIN fhir.Observation o ON o.subject.getReferenceKey(Patient) = p.getResourceKey()
    WHERE o.code.coding.where(system = 'http://loinc.org').code.first() = :code
    GROUP BY p.gender ORDER BY sex
    ```
+   `p.gender` is FHIRPath, written directly after the alias; `:code` is declared by the IG's
+   annotation `-- @param: code string`. `raco sql-on-fhir compile hba1c.sql -o out/` runs nothing:
+   it writes what the query is by the standard, `out/hba1c_by_sex_p.view.json`,
+   `out/hba1c_by_sex_o.view.json` (a ViewDefinition for each table) and
+   `out/hba1c_by_sex.library.json` (the SQLQuery, a Library holding the SQL). To run it:
    ```
-   raco sql-on-fhir run hba1c.sof data/ --format csv --param code=4548-4
+   raco sql-on-fhir run hba1c.sql data/ --format csv --param code=4548-4
    ```
    ```
    sex,tests,mean
    female,2,8.25
    male,1,6.0
    ```
-   `p.gender` is FHIRPath, written directly after the alias. `raco sql-on-fhir compile hba1c.sof -o
-   out/` writes what the statement is by the standard: `out/hba1c_by_sex_p.view.json`,
-   `out/hba1c_by_sex_o.view.json` (a ViewDefinition for each table) and
-   `out/hba1c_by_sex.library.json` (the SQLQuery, a Library holding the SQL). A file may also
-   state views (`CREATE VIEW patients AS …;`) and SQL views (`CREATE SQL VIEW women AS SELECT …
-   FROM patients;`) and select from them by name; `run` runs the file's query, `--name women`
-   another statement. `raco sql-on-fhir decompile --sql out/hba1c_by_sex.library.json` writes the
-   query as a `.sql` file under the IG's `@annotations`, which `run query.sql data/ --with out/`
-   runs.
+   A `.sql` file may hold several statements separated by `;`; `CREATE VIEW women AS SELECT …` is a
+   SQL view the others select from by name. `run` runs the file's query, `--name women` another
+   statement; `--with views/` holds more tables (`.sof` views among them). `raco sql-on-fhir
+   decompile out/hba1c_by_sex.library.json` writes the Library back as SQL, which `run back.sql
+   data/ --with out/` runs.
 1. **Run the view over data.** The data is a directory of FHIR JSON files, a Bundle, or one resource:
    ```
    raco sql-on-fhir run patients.sof data/ --format csv

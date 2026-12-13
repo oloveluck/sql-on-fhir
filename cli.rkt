@@ -5,23 +5,23 @@
 ;;;   raco sql-on-fhir run <file> [<data>] [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]
 ;;;                        [--name <statement>] [--param <name>=<value>]… [--with <file|dir>]…
 ;;;       run a ViewDefinition, a SQL query or a SQL view ($sql-run) over FHIR data: a directory of
-;;;       JSON files, a Bundle or a resource. The file is source text (a .sof file: the statement
-;;;       named, else its first query, else its first SQL view, else its first view — its other
-;;;       statements are the tables that one may read), SQL with the IG's annotations (a .sql
-;;;       file), a ViewDefinition or a Library as JSON, or a #lang sql-on-fhir module. --param
-;;;       gives a query's parameter its value; --with names more definitions a query's tables are
-;;;       looked for in. The data is read as FHIR R6 (the version the view model is built over)
+;;;       JSON files, a Bundle or a resource. The file is SQL (a .sql file, script.rkt: the
+;;;       statement named, else its first query, else its first view — its other statements are
+;;;       the tables that one may read), a view as source text (a .sof file), a ViewDefinition or a
+;;;       Library as JSON, or a #lang sql-on-fhir module. --param gives a query's parameter its
+;;;       value; --with names more definitions a query's tables are looked for in. The data is
+;;;       read as FHIR R6 (the version the view model is built over)
 ;;;       unless --fhir-version names another; for a view, a path to an element the resource
 ;;;       type lacks in that version is a warning on stderr; so are a view that
 ;;;       states no `status`, and data the view reads that the read left out (an element that
 ;;;       version does not have, a value that is not valid FHIR), and a view that names the FHIR
 ;;;       versions it is for (`fhirVersion`) when the data is read as another.
-;;;   raco sql-on-fhir compile <file.sof | file.sql> [-o <dir>]
-;;;       source text (LANGUAGE.md), or SQL with the IG's annotations, to the resources it states,
-;;;       as FHIR JSON: on standard output, or each in a file of <dir> named by the resource
-;;;   raco sql-on-fhir decompile [--sql] <resource.json>…
-;;;       ViewDefinitions, SQL queries and SQL views as the source text that states them; with
-;;;       --sql, a SQL query as SQL with the IG's annotations
+;;;   raco sql-on-fhir compile <file.sql | file.sof> [-o <dir>] [--with <file|dir>]…
+;;;       SQL (its queries, its CREATE VIEWs, the IG's annotations, `fhir.<Type>` as tables) or a
+;;;       view's source text (LANGUAGE.md) to the resources it states, as FHIR JSON: on standard
+;;;       output, or each in a file of <dir> named by the resource. Nothing is run.
+;;;   raco sql-on-fhir decompile <resource.json>…
+;;;       ViewDefinitions as the source text that states them; SQL queries and SQL views as SQL
 ;;;   raco sql-on-fhir features [<table>] [--json]
 ;;;       everything the package does, as a list (features.rkt): a ViewDefinition's elements, what a
 ;;;       path may call, the two operations' parameters, what refuses a view, the commands, the
@@ -79,7 +79,7 @@
 (define-runtime-module-path-index compile-module 'sql-on-fhir/compile)
 (define-runtime-module-path-index decompile-module 'sql-on-fhir/decompile)
 (define-runtime-module-path-index library-module 'sql-on-fhir/library)
-(define-runtime-module-path-index annotations-module 'sql-on-fhir/annotations)
+(define-runtime-module-path-index script-module 'sql-on-fhir/script)
 (define-runtime-module-path-index r4-tower 'fhir/r4/schemas)
 (define-runtime-module-path-index r5-tower 'fhir/r5/schemas)
 ;; fhir-versions : (listof (list version name tower|#f))   each release's own version (fhir/release),
@@ -140,17 +140,25 @@
 ;; A Stated is (cons resource loc|#f): a definition a file states, and where its statement begins.
 (define (sql-file? f) (regexp-match? #rx"[.]sql$" f))
 (define (library? r) ((dynamic-require library-module 'sql-library?) r))
-;; annotated-library : path -> Library   a .sql file with the IG's annotations as its SQLQuery;
-;; what the file's annotations leave unsaid or say wrongly is a warning
-(define (annotated-library f)
-  (define-values (a notes) ((dynamic-require annotations-module 'annotated-sql->artifact) (file->string f) (path->string (file-name-from-path f))))
-  (for ([n (in-list notes)]) (eprintf "sql-on-fhir: warning: ~a: ~a\n" f n))
-  ((dynamic-require library-module 'artifact->library) a))
-;; definitions-of : path -> (listof Stated)   every definition of a file: the statements of source
-;; text, the query of an annotated .sql file, a JSON resource (a Bundle's entries each)
-(define (definitions-of f)
+;; script-statements : path tables -> (listof Stated)   a .sql file's resources (script.rkt), each
+;; with where its statement begins; a warning of its annotations on stderr, a problem `file:line:col:
+;; message`, exit 1
+(define (script-statements f [tables (hash)])
+  (define-values (all notes)
+    (with-handlers ([exn:fail:diagnostic? (lambda (e) (fail "~a" (located-text f (exn:fail:diagnostic-diagnostic e))))])
+      ((dynamic-require script-module 'compile-sql) (file->string f) f #:tables tables)))
+  (for ([n (in-list notes)]) (eprintf "sql-on-fhir: warning: ~a\n" (located-text f n)))
+  (for/list ([x (in-list all)])
+    (cons ((dynamic-require script-module 'scripted-resource) x) ((dynamic-require script-module 'scripted-loc) x))))
+;; located-text : path diagnostic -> string   `file:line:col: message`
+(define (located-text f d)
+  (define l (diagnostic-loc d))
+  (format "~a~a: ~a" f (if (and l (loc-line l)) (format ":~a:~a" (loc-line l) (loc-column l)) "") (diagnostic-message d)))
+;; definitions-of : path [tables] -> (listof Stated)   every definition of a file: a SQL file's
+;; statements, the views of source text, a JSON resource (a Bundle's entries each)
+(define (definitions-of f [tables (hash)])
   (cond
-    [(sql-file? f) (list (cons (annotated-library f) #f))]
+    [(sql-file? f) (script-statements f tables)]
     [(module-file? f) (for/list ([r (in-list (module-resources f))]) (cons r #f))]
     [((dynamic-require sof-module 'source-text?) (file->string f))
      (for/list ([c (in-list (source-views f))])
@@ -165,40 +173,57 @@
            [(hash? js) (list (cons js #f))]
            [else (fail "~a holds no resource" f)])]))
 ;; held-with : args -> (listof resource)   the definitions of each --with file, and of each file of
-;; a --with directory that is source text, annotated SQL or JSON
+;; a --with directory that is SQL, source text or JSON; a view or SQL view with a name and no url is
+;; said to be at http://example.org/<Type>/<name> (script.rkt's default canonical), so that a
+;; query's dependency can name it
 (define (held-with args)
-  (append*
-   (for/list ([w (in-list (all-values args "--with"))])
-     (cond [(directory-exists? w)
-            (for*/list ([p (in-directory w)] #:when (regexp-match? #rx"[.](sof|sql|json)$" (path->string p))
-                        [d (in-list (definitions-of (path->string p)))])
-              (car d))]
-           [(file-exists? w) (map car (definitions-of w))]
-           [else (fail "--with ~a: no such file or directory" w)]))))
+  (define (placed r)
+    (define name (hash-ref r 'name #f))
+    (if (and (string? name) (not (hash-has-key? r 'url)) (member (hash-ref r 'resourceType #f) '("ViewDefinition" "Library")))
+        (hash-set r 'url (format "~a/~a/~a" (dynamic-require script-module 'default-canonical) (hash-ref r 'resourceType) name))
+        r))
+  (map placed
+       (append*
+        (for/list ([w (in-list (all-values args "--with"))])
+          (cond [(directory-exists? w)
+                 (for*/list ([p (in-directory w)] #:when (regexp-match? #rx"[.](sof|sql|json)$" (path->string p))
+                             [d (in-list (definitions-of (path->string p)))])
+                   (car d))]
+                [(file-exists? w) (map car (definitions-of w))]
+                [else (fail "--with ~a: no such file or directory" w)])))))
+;; tables-of : (listof resource) -> (hash name canonical)   the named views and SQL views held
+(define (tables-of held)
+  (for/fold ([h (hash)]) ([r (in-list held)])
+    (define name (hash-ref r 'name #f))
+    (if (and (string? name) (string? (hash-ref r 'url #f)) (not (hash-has-key? h name)))
+        (hash-set h name (hash-ref r 'url))
+        h)))
 ;; subject-of : path args -> (values resource loc|#f (listof resource))
 ;; what a file gives `run`: the definition to run, where its statement begins, and every
 ;; definition of the file (the tables a query may read). Source text of several statements: the
 ;; one named (--name), else its first query, else its first SQL view, else its first view.
-(define (subject-of f args)
-  (define stated (definitions-of f))
+(define (subject-of f args [tables (hash)])
+  (define stated (definitions-of f tables))
   (when (null? stated) (fail "~a states nothing to run" f))
-  (define (kind? k) (lambda (d) (eq? ((dynamic-require library-module 'library-kind) (car d)) k)))
   (define named (opt args "--name" #f))
-  (define chosen
-    (cond [named (or (findf (lambda (d) (equal? (hash-ref (car d) 'name #f) named)) stated)
-                     (fail "~a states nothing named ~a (it states ~a)" f named
-                           (string-join (filter values (map (lambda (d) (hash-ref (car d) 'name #f)) stated)) ", ")))]
-          [else (or (findf (kind? 'query) stated) (findf (kind? 'view) stated) (car stated))]))
+  (define subject
+    (or ((dynamic-require library-module 'run-subject) (map car stated) named)
+        (fail "~a states nothing named ~a (it states ~a)" f named
+              (string-join (filter values (map (lambda (d) (hash-ref (car d) 'name #f)) stated)) ", "))))
+  (define chosen (findf (lambda (d) (eq? (car d) subject)) stated))
   (values (car chosen) (cdr chosen) (map car stated)))
 
 ;; parameters-given : args Library -> Parameters | #f   each `--param name=value` as the value of the
 ;; parameter the query declares under that name, in that parameter's type (operations.rkt)
+;; params-named : args -> (Listof (cons name text))   each `--param name=value`
+(define (params-named args)
+  (for/list ([text (in-list (all-values args "--param"))])
+    (define m (regexp-match #px"^([^=]+)=(.*)$" text))
+    (unless m (usage-error "sql-on-fhir" usages "run" (format "--param takes <name>=<value> (got ~a)" text)))
+    (cons (cadr m) (caddr m))))
+
 (define (parameters-given args library)
-  (define given
-    (for/list ([text (in-list (all-values args "--param"))])
-      (define m (regexp-match #px"^([^=]+)=(.*)$" text))
-      (unless m (usage-error "sql-on-fhir" usages "run" (format "--param takes <name>=<value> (got ~a)" text)))
-      (cons (cadr m) (caddr m))))
+  (define given (params-named args))
   (with-handlers ([exn:fail:user? (lambda (e) (fail "--param: ~a" (exn-message e)))])
     ((dynamic-require operations-module 'text-parameters) library given)))
 
@@ -269,8 +294,9 @@
   (load-tower! (caddr version))
   (define $sql-run (dynamic-require operations-module '$sql-run))
   (define held-artifacts (dynamic-require operations-module 'current-held-artifacts))
-  (define-values (view statement stated) (subject-of (car ps) args))
-  (define held (append stated (held-with args)))
+  (define with (held-with args))
+  (define-values (view statement stated) (subject-of (car ps) args (tables-of with)))
+  (define held (append stated with))
   (define (show result)
     (if (equal? (hash-ref result 'resourceType) "Binary")
         (void (write-bytes (base64-decode (string->bytes/utf-8 (hash-ref result 'data)))))
@@ -280,16 +306,38 @@
      ;; a SQL query or a SQL view: its SQL over the tables it names, each found among what the file
      ;; and --with state
      (define parameters (parameters-given args view))
-     (show
-      (parameterize ([current-data-source (read-data (and (pair? (cdr ps)) (cadr ps)))]
-                     [held-artifacts held])
-        (with-handlers ([exn:fail:operation? (lambda (e) (fail "~a" (exn-message e)))])
-          (if parameters
-              ($sql-run view #:_format (opt args "--format" "ndjson") #:parameters parameters)
-              ($sql-run view #:_format (opt args "--format" "ndjson"))))))]
+     ;; what the views the file derives for `fhir.<Type> alias` read that the type does not have:
+     ;; said at its place in the file, and the error when the run fails on it
+     (define warnings
+       (if (sql-file? (car ps))
+           (let ([text (file->string (car ps))])
+             (append* (for/list ([v (in-list stated)] #:unless (library? v))
+                        (path-warnings (car ps) text v (cadr version)))))
+           '()))
+     (define (warn! ws) (for ([w (in-list ws)]) (eprintf "sql-on-fhir: warning: ~a\n" (cdr w))))
+     (define result
+       (parameterize ([current-data-source (read-data (and (pair? (cdr ps)) (cadr ps)))]
+                      [held-artifacts held])
+         (with-handlers ([exn:fail:operation?
+                          (lambda (e)
+                            (define-values (foreseen others)
+                              (partition (lambda (w) (string-contains? (exn-message e) (car w))) warnings))
+                            (warn! others)
+                            (when (null? foreseen) (fail "~a" (exn-message e)))
+                            (for ([w (in-list foreseen)]) (eprintf "sql-on-fhir: ~a\n" (cdr w)))
+                            (exit 1))])
+           (if parameters
+               ($sql-run view #:_format (opt args "--format" "ndjson") #:parameters parameters)
+               ($sql-run view #:_format (opt args "--format" "ndjson"))))))
+     (warn! warnings)
+     ;; a parameter the query declares and the command line does not give is NULL in the SQL
+     (for ([p (in-list ((dynamic-require operations-module 'parameters-not-given) view (map car (params-named args))))])
+       (eprintf "sql-on-fhir: warning: ~a: parameter `~a` is given no value, so it is NULL in the SQL: --param ~a=<~a>\n"
+                (car ps) (car p) (car p) (cdr p)))
+     (show result)]
     [else
      (when (pair? (all-values args "--param"))
-       (fail "--param: a view takes no parameters (a query does: CREATE QUERY name (parameter type) AS …)"))
+       (fail "--param: a view takes no parameters (a query does: -- @param: name type, in a .sql file)"))
      (define text (file->string (car ps)))
      (define with-unread (dynamic-require workspace-module 'with-unread))
      (define paths (path-warnings (car ps) text view (cadr version)))
@@ -324,8 +372,9 @@
   (when (null? ps) (usage-error "sql-on-fhir" usages "compile"))
   (require-files! "sql-on-fhir" usages "compile" ps)
   (define out (opt args "-o" #f))
-  (for ([f (in-list ps)])
-    (define resources (map car (definitions-of f)))
+  (define tables (tables-of (held-with args)))
+  (for ([f (in-list ps)] #:unless (member f (all-values args "--with")))
+    (define resources (map car (definitions-of f tables)))
     (define stem (regexp-replace #rx"[.][^.]*$" (let-values ([(_d name _?) (split-path f)]) (path->string name)) ""))
     (for ([v (in-list resources)] [i (in-naturals 1)])
       (define json (fhir-json->string v #:indent 2))
@@ -345,12 +394,10 @@
                      (fail "~a~a: ~a" f (if (and l (loc-line l)) (format ":~a:~a" (loc-line l) (loc-column l)) "") (diagnostic-message d)))])
     ((dynamic-require sof-module 'read-sof) text f)))
 
-;; cmd-decompile : args -> void   ViewDefinitions, SQL queries and SQL views (JSON files) as the
-;; source text that states them; several are one text, each statement ended by `;`. With --sql, a
-;; SQL query as a .sql file: its SQL under the IG's annotations.
+;; cmd-decompile : args -> void   ViewDefinitions (JSON files) as the source text that states them,
+;; SQL queries and SQL views as SQL (script.rkt); several are one text, each statement ended by `;`
 (define (cmd-decompile args)
-  (define sql? (member "--sql" args))
-  (define ps (filter (lambda (a) (not (equal? a "--sql"))) args))
+  (define ps (positional args))
   (when (null? ps) (usage-error "sql-on-fhir" usages "decompile"))
   (require-files! "sql-on-fhir" usages "decompile" ps)
   (define unwritable? (dynamic-require decompile-module 'exn:fail:unwritable?))
@@ -361,16 +408,17 @@
       (unless (hash? v) (fail "~a holds no resource" f))
       (cons f v)))
   (define (text-of f v)
-    (cond [sql?
-           (unless (library? v) (fail "~a is no SQL query: --sql writes a Library of SQL as a .sql file" f))
+    (cond [(library? v)
            (with-handlers ([(dynamic-require library-module 'exn:fail:artifact?) (lambda (e) (fail "~a ~a" f (exn-message e)))])
-             ((dynamic-require annotations-module 'artifact->annotated-sql) ((dynamic-require library-module 'library->artifact) v)))]
+             ((dynamic-require script-module 'library->sql) v))]
           [else
            (with-handlers ([unwritable? (lambda (e) (fail "~a ~a" f (exn-message e)))])
-             ((dynamic-require decompile-module 'resource->sof) v))]))
+             ((dynamic-require decompile-module 'view->sof) v))]))
+  (define kinds (remove-duplicates (map (lambda (fv) (library? (cdr fv))) resources)))
+  (when (> (length kinds) 1)
+    (fail "views are written as source text (.sof) and SQL queries as SQL (.sql): decompile them apart"))
   (cond [(= (length resources) 1) (displayln (text-of (caar resources) (cdar resources)))]
-        [sql? (fail "--sql writes one query: ~a files were given" (length resources))]
-        [else (for ([fv (in-list resources)]) (printf "~a;\n\n" (text-of (car fv) (cdr fv))))]))
+        [else (for ([fv (in-list resources)]) (printf "~a;\n\n" (string-trim (text-of (car fv) (cdr fv)) #:left? #f)))]))
 
 ;; ---- features -----------------------------------------------------------------------------------
 ;; cmd-features : args -> void   the feature list (features.rkt), or one of its tables by name; as

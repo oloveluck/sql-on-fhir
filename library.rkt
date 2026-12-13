@@ -72,7 +72,11 @@
           ;; default-elements : kind -> (hash symbol jsexpr)   what a built Library holds unless told otherwise
           [default-elements (-> (or/c 'query 'view) hash?)]
           ;; sql-name? : any -> boolean   a table's name in SQL, as the profiles' constraint has it
-          [sql-name? (-> any/c boolean?)]))
+          [sql-name? (-> any/c boolean?)]
+          ;; run-subject : (listof resource) [name] -> resource | #f   which of the resources a
+          ;; file states is the one to run: the one of that name; with no name its first SQL
+          ;; query, else its first SQL view, else its first resource (a view)
+          [run-subject (->* ((listof hash?)) ((or/c string? #f)) (or/c hash? #f))]))
 
 ;; ---- what the generated profiles fix ---------------------------------------------------------------
 (define (fixed-of kind) (if (eq? kind 'query) fixed:SQLQuery fixed:SQLView))
@@ -114,6 +118,14 @@
 
 ;; the profiles' constraint on a label (sql-name)
 (define (sql-name? s) (and (string? s) (regexp-match? #px"^[A-Za-z][A-Za-z0-9_]*$" s)))
+
+;; ---- which to run ----------------------------------------------------------------------------------
+;; A file states tables and what is asked of them: the query is what running the file means.
+(define (run-subject resources [name #f])
+  (define (kind? k) (lambda (r) (eq? (library-kind r) k)))
+  (cond [name (findf (lambda (r) (equal? (hash-ref r 'name #f) name)) resources)]
+        [(null? resources) #f]
+        [else (or (findf (kind? 'query) resources) (findf (kind? 'view) resources) (car resources))]))
 
 ;; ---- defaults ----------------------------------------------------------------------------------------
 ;; What a built Library holds without being told: the claim of its profile, and the status the

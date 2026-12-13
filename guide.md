@@ -4,9 +4,10 @@ A view flattens FHIR resources into a table: one row per resource (or per item o
 element), one column per FHIRPath. A query is SQL over such tables. Use them for tables and counts
 across a population.
 
-**The shortest way to a number** is a query that names the resources as tables, in a `.sof` file
-(section "Queries" below): `CREATE QUERY AS SELECT p.gender, count(*) FROM fhir.Patient p GROUP BY
-p.gender`. No ViewDefinition is written; the ones it needs are derived.
+**The shortest way to a number** is SQL, in a `.sql` file, with the resources as tables (section
+"Queries" below): `SELECT p.gender, count(*) FROM fhir.Patient p GROUP BY p.gender`. It compiles
+to what the standard defines (a SQLQuery, and the ViewDefinitions it reads, derived); nobody
+writes a ViewDefinition.
 
 **Write a view as source text**, in a `.sof` file: SQL's clauses with FHIRPath between them
 (`SELECT … FROM Patient WHERE …`). It compiles to a *ViewDefinition*, the JSON resource the SQL on
@@ -41,7 +42,7 @@ WHERE code.coding.exists(system = 'http://loinc.org' and code = '85354-9')
 ```
 The rules of the text, all of them:
 - **Keywords are in capitals** (`SELECT FROM AS WHERE AND OR NULL REPEAT UNION ALL DECLARE CREATE
-  VIEW WITH TYPE COLLECTION NOT DESCRIPTION TAG QUERY SQL USING DIALECT`); between them stands
+  VIEW WITH TYPE COLLECTION NOT DESCRIPTION TAG`); between them stands
   FHIRPath, whose own words are lower case. So `value as Quantity AS quantity` is a path and its column name.
 - **A column** is `path AS name`; a path that is one element's name needs no `AS` (`gender`). After
   it: `COLLECTION` (every value, as a list), `TYPE dateTime`, `DESCRIPTION 'text'`.
@@ -109,12 +110,13 @@ p2,male,1990-03-01
 ```
 
 ## Queries
-A view has no `JOIN`, `GROUP BY` or `ORDER BY`: those are SQL, and SQL is written in a query. The
-standard has resources for it (a *SQLQuery* and a *SQLView*: FHIR Libraries that hold the SQL, name
-its tables and declare its parameters); the source text states them, and you never write the JSON.
+A query is SQL, written as you would write it for any database, in a `.sql` file. The standard
+has resources for it (a *SQLQuery* and a *SQLView*: FHIR Libraries that hold the SQL, name its
+tables and declare its parameters); the file compiles to them, and you never write the JSON.
 
-```sof-query
-CREATE QUERY by_sex (born_before date 'only patients born before this day') AS
+```sql-query
+-- @name: by_sex
+-- @param: born_before date only patients born before this day
 SELECT p.gender AS sex, count(*) AS patients, min(p.birthDate) AS eldest
 FROM fhir.Patient p
 WHERE p.birthDate < :born_before
@@ -127,40 +129,38 @@ sex,patients,eldest
 female,1,1974-12-25
 male,1,1990-03-01
 ```
-- **`CREATE QUERY name (parameter type, …) AS`** and then SQL, as you would write it for a
-  database (this engine runs it in SQLite). The SQL ends at `;` or with the file. A parameter is
-  written `:name` in the SQL; its type is `string`, `integer`, `date`, `dateTime`, `boolean` or
-  `decimal`. `CREATE QUERY AS …` needs no name.
 - **Resources as tables.** `fhir.Patient p` is the Patient resources as a table `p`, and `p.` with
   a FHIRPath directly after it — `p.gender`, `p.name.family.first()`,
   `o.value.ofType(Quantity).value`, `o.subject.getReferenceKey(Patient)` — is a column: the value
   of the path for that row's resource. The path ends at a space or an operator, and must give one
-  value (`.first()` where an element repeats). Join resources as tables are joined:
+  value (`.first()` where an element repeats). Resources as tables are joined as tables are:
   `JOIN fhir.Observation o ON o.subject.getReferenceKey(Patient) = p.getResourceKey()`.
-- **Views as tables.** A view of the same file is a table by its name: after `CREATE VIEW patients
-  AS SELECT … FROM Patient;` a query says `FROM patients`. Use a view when you need a row for each
-  item of a repeating element (a nested `SELECT … FROM name`), or the same table in several
-  queries.
-- **`CREATE SQL VIEW name AS`** and SQL: a query other queries select from, by its name.
-- **`USING table = 'canonical'`** before `AS` names a table defined elsewhere (a ViewDefinition's
-  or SQL view's url). `WITH (title = '…', status = 'active')` sets the Library's other elements.
-- **SQL in double quotes** (`AS "…"`, `\"` for a double quote) is taken as it is: for SQL with a
-  `#`, a backslash or a `;` of its own. `DIALECT 'postgresql' AS …` after the SQL gives one
-  database its own text.
+- **Parameters** are written `:name` in the SQL and declared in a comment, `-- @param: name type
+  [description]`; the type is `string`, `integer`, `date`, `dateTime`, `boolean` or `decimal`. The
+  standard's other annotations name the query and say its elements (`@name`, `@title`,
+  `@description`, `@version`, `@status`, `@author`, `@publisher`); a file of one query is the
+  standard's own annotated SQL file, its name the file's unless `@name` says another.
+- **`CREATE VIEW name AS`** and a query: a view other statements select from by its name, as in
+  SQL (the standard's SQLView). Statements are separated by `;`.
+- **Views as tables.** A view written in a `.sof` file (`CREATE VIEW patients AS SELECT … FROM
+  Patient`) is a table by its name when `--with` holds it. Use one when you need a row for each item
+  of a repeating element (a nested `SELECT … FROM name`), or the same table in several files.
+  `-- @relatedDependency: <canonical> as <table>` names a table defined elsewhere.
 
-`sql-on-fhir compile` shows what the statement is: a ViewDefinition for each resource table (one
-column for each path read) and the Library, whose SQL selects from them.
+`sql-on-fhir compile query.sql` shows what the file is, without running it: a ViewDefinition for
+each resource table (one column for each path read) and the Library, whose SQL selects from them.
+(LANGUAGE.md, section 11, says all of it.)
 
 ## Running it
 **Command line.** `sql-on-fhir` (or `raco sql-on-fhir`):
 ```
 sql-on-fhir run patients.sof data/ --format csv         # source text, over a directory of resources, a Bundle, or one resource
 sql-on-fhir run patients.view.json bundle.json          # a ViewDefinition as JSON; NDJSON, the default; also json, fhir
-sql-on-fhir run report.sof data/ --param born_before=2000-01-01   # a file that states a query: the query runs, over the file's views
-sql-on-fhir run report.sof data/ --name patients        # another statement of the file, by its name
-sql-on-fhir run query.sql data/ --with views/           # SQL with the IG's @annotations; its tables found among the definitions in views/
-sql-on-fhir compile patients.sof                        # the resources a file states, as FHIR JSON (-o dir/ writes <name>.view.json, <name>.library.json)
-sql-on-fhir decompile patients.view.json                # a ViewDefinition, a query or a SQL view as source text (--sql: a query as annotated SQL)
+sql-on-fhir compile by_sex.sql                          # a query as the resources it is, as FHIR JSON; nothing is run (-o dir/ writes <name>.library.json, <name>.view.json)
+sql-on-fhir run by_sex.sql data/ --param born_before=2000-01-01   # the query, over data
+sql-on-fhir run report.sql data/ --name women --with views/       # another statement of the file, by its name; tables also among the files of views/
+sql-on-fhir compile patients.sof                        # a view's source text as its ViewDefinition
+sql-on-fhir decompile patients.view.json                # a ViewDefinition as source text; a query or SQL view (a Library) as SQL
 sql-on-fhir run meds.view.json r4/ --fhir-version 4.0.1 # read the data as R4 (or 5.0.0); R6 is the default
 sql-on-fhir features                                    # everything it does, as a list; `features view`, `features sql-run` … for one table
 ```
@@ -177,9 +177,9 @@ more warnings come beside the table (stdout and the exit status are unchanged): 
 states no `status`, a view whose `fhirVersion` is not the version the data is read as, and data the
 view reads that the read left out (below).
 
-A `.sof` file may state several statements; `run` takes the one named (`--name`), else the first
-query, else the first SQL view, else the first view. A problem in source text is said at
-its line and column, exit status 1: the text's syntax (`patients.sof:2:3: this column needs a name:
+A `.sql` file may state several statements; `run` takes the one named (`--name`), else the first
+query, else the first view. A `.sof` file may state several views; `run` takes the first. A
+problem in either is said at its line and column, exit status 1: the text's syntax (`patients.sof:2:3: this column needs a name:
 write `name.family AS <name>``), a path that is not FHIRPath, a result that is no ViewDefinition.
 
 **As a module.** A file that starts with `#lang sql-on-fhir` is a Racket module of views: source
@@ -201,20 +201,19 @@ in SQL it is the table named by the file (keep one view to a file there).
 `run` answers its rows over the workspace's data in column order. `explain` of one resource
 (`Patient/p1`) shows the rows that resource alone produces, the rows it would produce without the
 `where`, and whether each `where` holds for it. `query("view", "SELECT id FROM Patient")` runs a
-view without a file (source text, or JSON); `query("view", "CREATE QUERY AS SELECT … FROM
-fhir.Patient p")` runs a query the same way. A file that states a query is that query when run
-(`parameters` gives its parameters, `entry` names another statement); each statement is an
-artifact, and a query may read a view or SQL view of ANY of the workspace's `.sof` files by its
-name.
+view without a file (source text, or JSON). A workspace's `.sql` files are its own SQL over its
+views (fhir-mcp's tables); they do not yet read `fhir.<Type>` as a table.
 
 ## Common problems
-- ``the SQL reads `:since`, which is no parameter of the query``: declare it after the query's
-  name, `CREATE QUERY name (since date) AS …`.
+- ``the SQL reads `:since`, which no annotation declares``: declare it in a comment above the
+  query, `-- @param: since date`.
 - A query's SQL is the database's to judge, when the query runs: `no such column: p.gender` means
   the SQL names a column no path made — a FHIRPath needs its alias directly before it, `p.gender`,
   with no space. An element the resource lacks is FHIRPath's to say: ``no element Patient.gendr
-  (did you mean `gender`?)``.
-- ``unrecognized text `#` `` inside a query's SQL: write the SQL in double quotes, `AS "…"`.
+  (did you mean `gender`?)``, at the path's line and column, before any data is read.
+- A query answers no rows, and the command says ``parameter `since` is given no value, so it is
+  NULL in the SQL``: give it, `--param since=1970-01-01` (a workspace: `parameters`). A
+  parameter not given is NULL, which a query may also mean: `WHERE :since IS NULL OR born >= :since`.
 - ``unexpected word `select` (keywords are written in capitals: `SELECT`; in lower case `select` is
   read as part of a path)``: write the language's keywords in capitals; lower case belongs to
   FHIRPath.

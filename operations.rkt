@@ -75,6 +75,8 @@
   ;; (a command line's, a workspace's), each read in the type its parameter declares; a value that
   ;; is none of its type is an exn:fail:user
   [text-parameters (-> hash? (listof (cons/c string? string?)) (or/c hash? #f))]
+  ;; the parameters a Library declares that are not among the names given (each is NULL in the SQL)
+  [parameters-not-given (-> hash? (listof string?) (listof (cons/c string? string?)))]
   ;; a ViewDefinition over the data source (or the resources given) -> its rows, each a hash column -> value
   [view-rows (->* (hash?) ((or/c #f (listof hash?))) (listof hash?))]
   ;; the output formats over eval-view's rows (a Row is an ordered (listof (cons column jsexpr)))
@@ -393,6 +395,15 @@
 (define (query-rows library [parameters #f])
   (define a (library-answer library (if parameters (hash "parameters" (list parameters)) (hash)) #f))
   (values (answer-columns a) (map row->hash (answer-rows a))))
+
+;; parameters-not-given : Library (Listof name) -> (Listof (cons name type))
+;; The parameters the Library declares that are not among the names given, in its order. Such a
+;; parameter is NULL in the SQL, which a query may mean (`:since IS NULL OR …`) and a forgotten
+;; `--param` does not: whoever runs the query for a person says so.
+(define (parameters-not-given library names)
+  (for/list ([p (in-list (let ([ps (hash-ref library 'parameter '())]) (if (list? ps) ps '())))]
+             #:when (and (hash? p) (string? (hash-ref p 'name #f)) (not (member (hash-ref p 'name) names))))
+    (cons (hash-ref p 'name) (hash-ref p 'type "string"))))
 
 ;; text-parameters : Library (Listof (cons name text)) -> Parameters | #f
 ;; A name the Library does not declare is given as a string: running it says what it declares.

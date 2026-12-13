@@ -12,6 +12,7 @@
          (only-in sql-on-fhir/operations view-rows $sql-run)
          (only-in sql-on-fhir/sof read-sof)
          (only-in sql-on-fhir/compile compiled-view)
+         (only-in sql-on-fhir/script sql->resources)
          (only-in sql-on-fhir/parser/lexer keywords)
          (only-in fhir/diagnostic exn:fail:diagnostic? exn:fail:diagnostic-diagnostic))
 
@@ -159,8 +160,8 @@
 
 ;; ---- queries ----
 (test-case "the guide's query, over the worked example's patients, gives the table the text shows"
-  (define source (cadr (regexp-match #px"```sof-query\n(.*?)```" text)))
-  (define stated (map compiled-view (read-sof source)))
+  (define source (cadr (regexp-match #px"```sql-query\n(.*?)```" text)))
+  (define stated (sql->resources source))
   ;; a ViewDefinition derived for the resources the SQL reads, and the query
   (check-equal? (map (lambda (r) (hash-ref r 'resourceType)) stated) '("ViewDefinition" "Library"))
   (define csv
@@ -174,8 +175,7 @@
 
 (test-case "the problems of a query are said as the guide says them"
   (define (said text)
-    (with-handlers ([exn:fail:diagnostic? (lambda (e) (diagnostic-message (exn:fail:diagnostic-diagnostic e)))]) (read-sof text) #f))
-  (check-regexp-match #rx"^the SQL reads `:since`, which is no parameter of the query" (said "CREATE QUERY q AS SELECT :since"))
-  (check-equal? (said "CREATE QUERY q AS SELECT a # b") "unrecognized text `#`")
-  (check-true (string-contains? text "the SQL reads `:since`, which is no parameter of the query")))
+    (with-handlers ([exn:fail:diagnostic? (lambda (e) (diagnostic-message (exn:fail:diagnostic-diagnostic e)))]) (sql->resources text) #f))
+  (check-regexp-match #rx"^the SQL reads `:since`, which no annotation declares" (said "SELECT :since"))
+  (check-true (string-contains? text "the SQL reads `:since`, which no annotation declares")))
 

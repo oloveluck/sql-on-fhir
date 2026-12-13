@@ -115,20 +115,37 @@
   (cond
     [(equal? said a) sql]
     [else
+     ;; what the SQL's own annotations do not say yet: the elements above it, the parameters and
+     ;; dependencies after it (so that those it says stay first, as they stand in the Library)
      (define header
-       (append (if (artifact-name a) (list (format "@name: ~a" (artifact-name a))) '())
-               (for/list ([k (in-list '(title description version status publisher))] #:when (hash-ref elements k #f))
+       (append (if (and (artifact-name a) (not (equal? (artifact-name said) (artifact-name a))))
+                   (list (format "@name: ~a" (artifact-name a)))
+                   '())
+               (for/list ([k (in-list '(title description version status publisher))]
+                          #:when (and (hash-ref elements k #f) (not (equal? (hash-ref (artifact-elements said) k #f) (hash-ref elements k)))))
                  (format "@~a: ~a" k (hash-ref elements k)))
-               (for/list ([x (in-list (hash-ref elements 'author '()))]) (format "@author: ~a" (hash-ref x 'name)))))
-     (define lines
-       (append (for/list ([p (in-list (artifact-params a))])
-                 (format "-- @param: ~a ~a~a" (param-name p) (param-type p) (if (param-doc p) (string-append " " (param-doc p)) "")))
-               (for/list ([d (in-list (artifact-deps a))])
-                 (format "-- @relatedDependency: ~a as ~a" (dep-canonical d) (dep-label d)))))
+               (if (equal? (hash-ref (artifact-elements said) 'author #f) (hash-ref elements 'author #f))
+                   '()
+                   (for/list ([x (in-list (hash-ref elements 'author '()))]) (format "@author: ~a" (hash-ref x 'name))))))
+     (define param-lines
+       (for/list ([p (in-list (artifact-params a))] #:unless (member p (artifact-params said)))
+         (format "-- @param: ~a ~a~a" (param-name p) (param-type p) (if (param-doc p) (string-append " " (param-doc p)) ""))))
+     (define dep-lines
+       (for/list ([d (in-list (artifact-deps a))] #:unless (member d (artifact-deps said)))
+         (format "-- @relatedDependency: ~a as ~a" (dep-canonical d) (dep-label d))))
+     ;; a kind the SQL says nothing of goes before it; one it says goes on after it, so that what it
+     ;; says stays first, as it stands in the Library
+     (define-values (before after)
+       (for/fold ([before '()] [after '()]) ([ls (in-list (list param-lines dep-lines))]
+                                             [own (in-list (list (artifact-params said) (artifact-deps said)))])
+         (if (null? own) (values (append before ls) after) (values before (append after ls)))))
      (define text
        (string-append (if (pair? header) (string-append "/*\n" (string-join header "\n") "\n*/\n") "")
-                      (if (pair? lines) (string-append (string-join lines "\n") "\n") "")
-                      sql))
+                      (if (pair? before) (string-append (string-join before "\n") "\n") "")
+                      sql
+                      (if (pair? after)
+                          (string-append (if (regexp-match? #rx"\n$" sql) "" "\n") (string-join after "\n") "\n")
+                          "")))
      ;; the file must say the Artifact, but for its one SQL text, which is now the file
      (define-values (back _n) (annotated-sql->artifact text))
      (unless (equal? (struct-copy artifact back [contents (artifact-contents a)]) a)

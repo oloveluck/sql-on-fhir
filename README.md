@@ -35,12 +35,11 @@ ViewDefinition it states, the JSON other SQL on FHIR tools read; `decompile` tur
 ViewDefinition back into text, without loss. A ViewDefinition written as JSON runs the same way.
 [LANGUAGE.md](LANGUAGE.md) defines the language: its grammar, and what each part compiles to.
 
-A query is SQL over those tables, and it may name the records themselves as tables, so a question
-needs no view written first:
+A query is SQL, in a `.sql` file, written as for any database; the records themselves are its
+tables, so a question needs no view written first:
 
 ```sql
--- hba1c.sof
-CREATE QUERY hba1c_by_sex AS
+-- hba1c.sql
 SELECT p.gender AS sex, count(*) AS tests, avg(o.value.ofType(Quantity).value) AS mean
 FROM fhir.Patient p
 JOIN fhir.Observation o ON o.subject.getReferenceKey(Patient) = p.getResourceKey()
@@ -48,14 +47,15 @@ GROUP BY p.gender
 ```
 
 ```
-$ sql-on-fhir run hba1c.sof data/ --format csv
+$ sql-on-fhir run hba1c.sql data/ --format csv
 sex,tests,mean
 female,2,8.25
 male,1,6.0
 ```
 
-`p.gender` is FHIRPath where SQL has a column. The statement compiles to what the standard defines
-for it: a ViewDefinition for each table, and a *SQLQuery* (a FHIR Library holding the SQL).
+`p.gender` is FHIRPath where SQL has a column. `sql-on-fhir compile hba1c.sql` runs nothing: it
+prints what the standard defines for the query, a *SQLQuery* (a FHIR Library holding the SQL) and
+a ViewDefinition for each table, which nobody had to write.
 
 ## Install
 

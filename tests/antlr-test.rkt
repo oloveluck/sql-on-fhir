@@ -124,6 +124,6 @@
    (printf "  ANTLR: ~a texts, the same tokens on ~a; of the ~a that are tokens throughout, the parser in use reads ~a (ANTLR's nests the rules the same way in ~a) and refuses ~a (ANTLR's at the same token in ~a)\n"
            (length texts) same-tokens lexed read same-tree (- lexed read) same-place)
    ;; LANGUAGE.md, section 10, says these numbers
-   (check-equal? (list (length texts) same-tokens lexed read same-tree (- lexed read) same-place) '(8580 8580 7189 2173 2173 5016 5016))
+   (check-equal? (list (length texts) same-tokens lexed read same-tree (- lexed read) same-place) '(8556 8556 7085 2147 2147 4938 4938))
    (check-true (> lexed 6000))
    (check-true (> read 1800))])

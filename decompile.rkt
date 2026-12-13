@@ -23,10 +23,8 @@
 ;;; own id or extensions below the top level, an empty list, a constant without exactly one value.
 
 (require racket/contract racket/list racket/string
-         "parser/lexer.rkt" "library.rkt"
-         (only-in "sources.rkt" schema-word)
-         (only-in "sql-text.rkt" reading-statement?)
-         (only-in "compile.rkt" statement-owned sof->resources))
+         "parser/lexer.rkt"
+         (only-in "compile.rkt" statement-owned))
 
 (provide
  (struct-out exn:fail:unwritable)
@@ -35,17 +33,8 @@
   [view->sof (-> hash? string?)]
   ;; views->sof : several, as one file's text: statements ended by `;`
   [views->sof (-> (listof hash?) string?)]
-  ;; library->sof : a SQLQuery or SQLView (a Library, JSON) -> the statement that compiles to it
-  [library->sof (-> hash? string?)]
-  ;; resource->sof : a ViewDefinition, a SQLQuery or a SQLView -> its statement
-  [resource->sof (-> hash? string?)]
-  ;; resources->sof : several, as one file's text; refused when, read together, the text would
-  ;; not say the same resources (a query naming, as a word, a table of the file it does not use)
-  [resources->sof (-> (listof hash?) string?)]
   ;; bare-path? : can this path be written as it is, outside quotes?
-  [bare-path? (-> string? boolean?)]
-  ;; bare-sql? : can this SQL be written as it is, outside quotes?
-  [bare-sql? (-> string? boolean?)]))
+  [bare-path? (-> string? boolean?)]))
 
 (struct exn:fail:unwritable exn:fail:user ())
 ;; refuse : format value … -> raises exn:fail:unwritable
@@ -284,114 +273,6 @@
         (cons (string-append "WHERE " (car wheres)) (map (lambda (w) (string-append "  AND " w)) (cdr wheres)))
         '()))
    "\n"))
-
-;; ---- a SQLQuery, a SQLView ------------------------------------------------------------------------
-;; bare-sql? : string -> boolean   the text is tokens from its first character to its last, begins
-;; as a reading statement's does, holds no `;` and no DIALECT (which end a bare text), and names no
-;; resources as a table (`fhir.Patient` would be read as one)
-(define (bare-sql? text)
-  (define toks (with-handlers ([exn:fail? (lambda (_) #f)]) (vector->list (tokenize text))))
-  (and toks (pair? toks)
-       (zero? (tok-start (car toks)))
-       (= (tok-end (last toks)) (string-length text))
-       (memq (tok-type (car toks)) '(SELECT WITH WORD))
-       (for/and ([t (in-list toks)]) (not (member (tok-type t) '(";" DIALECT))))
-       (for/and ([t (in-list toks)] [next (in-list (append (cdr toks) (list #f)))])
-         (not (and next (eq? (tok-type t) 'WORD) (equal? (tok-text t) schema-word)
-                   (eq? (tok-type next) 'MEMBER) (= (tok-end t) (tok-start next)))))
-       #t))
-;; sql-out : string -> Block   the SQL bare, or between double quotes as it is
-(define (sql-out sql)
-  (if (bare-sql? sql)
-      (string-split sql "\n" #:trim? #f)
-      (string-split (string-append "\"" (regexp-replace* #rx"[\\\\\"]" sql "\\\\&") "\"") "\n" #:trim? #f)))
-
-;; continued : first-line-prefix (Listof string) -> Block   a list, one item to a line, under its opener
-(define (continued opener items)
-  (define lines (listed (map list items)))
-  (cons (string-append opener (car lines)) (indented (cdr lines) (string-length opener))))
-
-(define (library->sof js)
-  (define a (with-handlers ([exn:fail:artifact? (lambda (e) (refuse "~a" (exn-message e)))]) (library->artifact js)))
-  (define kind (artifact-kind a))
-  (define name (artifact-name a))
-  (unless (or (not name) (string? name)) (refuse "its `name` is ~s" name))
-  (define params
-    (for/list ([p (in-list (artifact-params a))])
-      (unless (and (string? (param-name p)) (sql-name? (param-name p))) (refuse "a parameter is named ~s" (param-name p)))
-      (unless (member (param-type p) parameter-types)
-        (refuse "the parameter `~a` is a ~a: the language's parameters are ~a" (param-name p) (param-type p) (string-join parameter-types ", ")))
-      (string-append (name-text (param-name p)) " " (param-type p)
-                     (if (param-doc p) (string-append " " (string-out (param-doc p) "a parameter's documentation")) ""))))
-  (define deps
-    (for/list ([d (in-list (artifact-deps a))])
-      (unless (sql-name? (dep-label d)) (refuse "a dependency's label is ~s, which is no name a table takes in SQL" (dep-label d)))
-      (unless (and (string? (dep-canonical d)) (not (equal? (dep-canonical d) ""))) (refuse "the dependency `~a` names ~s" (dep-label d) (dep-canonical d)))
-      (string-append (name-text (dep-label d)) " = " (string-text (dep-canonical d))
-                     (if (dep-doc d) (string-append " " (string-out (dep-doc d) "a dependency's display")) ""))))
-  (when (let ([labels (map dep-label (artifact-deps a))]) (check-duplicates labels))
-    (refuse "two of its dependencies have one label"))
-  (when (check-duplicates (map param-name (artifact-params a))) (refuse "two of its parameters have one name"))
-  (define elements (artifact-elements a))
-  (define option-keys
-    (let ([keys (hash-keys elements)])
-      (append (filter (lambda (k) (memq k keys)) library-option-order)
-              (sort (remq* library-option-order keys) symbol<?))))
-  (define options
-    (for/list ([k (in-list option-keys)])
-      (unless (plain-word? (symbol->string k)) (refuse "it has `~a`, which is no word" k))
-      (format "~a = ~a" k (value-text (hash-ref elements k)))))
-  (define contents (artifact-contents a))
-  (for ([c (in-list (cdr contents))])
-    (unless (content-dialect c) (refuse "its SQL for every database stands after its SQL for ~a: the text for every database is written first" (content-dialect (car contents)))))
-  (when (check-duplicates (map content-dialect contents)) (refuse "two of its SQL texts are for one dialect"))
-  (define (text-of-body c)
-    (unless (reading-sql? (content-sql c)) (refuse "its SQL is not one statement that reads"))
-    (sql-out (content-sql c)))
-  (string-join
-   (append
-    (let ([head (string-append (if (eq? kind 'query) "CREATE QUERY" "CREATE SQL VIEW") (if name (string-append " " (name-text name)) ""))])
-      (if (pair? params)
-          (let ([lines (continued (string-append head " (") params)]) (append (drop-right lines 1) (list (string-append (last lines) ")"))))
-          (list head)))
-    (if (pair? options)
-        (let ([lines (continued "  WITH (" options)]) (append (drop-right lines 1) (list (string-append (last lines) ")"))))
-        '())
-    (if (pair? deps) (continued "  USING " deps) '())
-    (append*
-     (for/list ([c (in-list contents)])
-       (cons (if (content-dialect c) (format "DIALECT ~a AS" (string-out (content-dialect c) "a dialect")) "AS")
-             (text-of-body c)))))
-   "\n"))
-
-;; what the compiler holds a statement's SQL to (compile.rkt), asked before the text is written
-(define (reading-sql? sql) (reading-statement? sql))
-
-;; library-option-order : a Library's other elements in the order they are written
-(define library-option-order
-  '(id meta implicitRules language text contained extension modifierExtension url identifier version versionAlgorithmString
-    versionAlgorithmCoding title subtitle status experimental subjectCodeableConcept subjectReference date publisher contact
-    description useContext jurisdiction purpose usage copyright copyrightLabel approvalDate lastReviewDate effectivePeriod
-    topic author editor reviewer endorser dataRequirement))
-
-(define (resource->sof r)
-  (cond [(sql-library? r) (library->sof r)]
-        [(equal? (hash-ref r 'resourceType "ViewDefinition") "ViewDefinition") (view->sof r)]
-        [else (refuse "the resource is a ~a: a statement is a ViewDefinition, a SQLQuery or a SQLView" (hash-ref r 'resourceType))]))
-
-(define (resources->sof rs)
-  (define text (string-append* (for/list ([r (in-list rs)]) (string-append (resource->sof r) ";\n\n"))))
-  ;; read together, a statement's SQL may name another statement of the file; the text says the
-  ;; resources only when reading it gives them back
-  (define back (sof->resources text))
-  (unless (equal? (map comparable back) (map comparable rs))
-    (refuse "in one file these resources would be read otherwise: a statement's SQL names, as a word, a view of the file it does not select from — write them to files of their own"))
-  text)
-;; comparable : resource -> resource   without what is no element of it (view->sof's law)
-(define (comparable r)
-  (if (equal? (hash-ref r 'resourceType "ViewDefinition") "ViewDefinition")
-      (hash-remove (hash-set r 'resourceType "ViewDefinition") 'resourceDefinition)
-      r))
 
 (define (views->sof vs)
   (string-append* (for/list ([v (in-list vs)]) (string-append (view->sof v) ";\n\n"))))

@@ -5,9 +5,14 @@
 ;;; Where things are (features.rkt lists all of it, row by row, with the definition to read):
 ;;;
 ;;;   features.rkt     what the package does, as one table       raco sql-on-fhir features
-;;;   LANGUAGE.md      the source text: a SQL dialect with FHIRPath that compiles to ViewDefinitions
+;;;   LANGUAGE.md      the source text: a SQL dialect with FHIRPath that compiles to ViewDefinitions;
+;;;                    and SQL files, which compile to the IG's queries and SQL views
 ;;;   parser/, compile.rkt, decompile.rkt, sof.rkt
 ;;;                    its tokens and grammar; text -> ViewDefinition; back; checked
+;;;   script.rkt       a .sql file -> SQLQuery and SQLView Libraries (and the ViewDefinitions a
+;;;                    `fhir.<Type>` table stands for); back
+;;;   library.rkt, annotations.rkt, query.rkt
+;;;                    the IG's Libraries of SQL as data; its annotated SQL; running one
 ;;;   view.rkt         the engine: a view over resources -> rows
 ;;;   definition.rkt   a view held to the IG's definition of one
 ;;;   operations.rkt   $sql-run and $sql-export; the output formats; `view-rows`
@@ -25,7 +30,7 @@
 ;;;   (define view-rows (dynamic-require 'sql-on-fhir 'view-rows))
 
 (require "features.rkt" "view.rkt" "definition.rkt" "operations.rkt" "unread.rkt"
-         "compile.rkt" "decompile.rkt" "sof.rkt" "library.rkt" "annotations.rkt")
+         "compile.rkt" "decompile.rkt" "sof.rkt" "library.rkt" "annotations.rkt" "script.rkt")
 
 (provide
  ;; the IG's operations, and a view's rows
@@ -36,10 +41,12 @@
  current-read-log make-read-log read-log? read-log-count read-log-reads
  view-chains unread-notes
  ;; the source text (LANGUAGE.md): to the resources it states, checked, and back
- sof->resources sof->views compile-sof (struct-out compiled) compiled-resource default-canonical read-sof source-text?
- view->sof views->sof library->sof resource->sof resources->sof (struct-out exn:fail:unwritable)
+ sof->views compile-sof (struct-out compiled) read-sof source-text?
+ view->sof views->sof (struct-out exn:fail:unwritable)
+ ;; SQL files: to the IG's queries and SQL views (with the views `fhir.<Type>` stands for), and back
+ compile-sql sql->resources (struct-out scripted) library->sql resources->sql default-canonical
  ;; the IG's Libraries of SQL as data; the IG's annotated .sql files; what a caller holds for a query's tables
- sql-library? library-kind library->artifact artifact->library
+ sql-library? library-kind library->artifact artifact->library run-subject
  (struct-out artifact) (struct-out param) (struct-out dep) (struct-out content) (struct-out exn:fail:artifact)
  annotated-sql->artifact artifact->annotated-sql
  current-held-artifacts

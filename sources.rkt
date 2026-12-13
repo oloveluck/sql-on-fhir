@@ -3,7 +3,7 @@
 ;;; sources.rkt — FHIR resources named as tables inside a statement's SQL (LANGUAGE.md, "Resources
 ;;; as tables").
 ;;;
-;;; In the SQL of a CREATE QUERY or CREATE SQL VIEW statement,
+;;; In the SQL of a statement of a `.sql` file (script.rkt),
 ;;;
 ;;;     FROM fhir.Patient p            a SOURCE: the resources of a type, under an alias
 ;;;     p.name.family.first()          a READING: the alias and, directly after it, a FHIRPath

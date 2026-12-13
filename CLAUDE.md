@@ -574,36 +574,47 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
     Library subjects, with the IG's error table and SQL-to-FHIR types for `_format=fhir`;
     `held-artifact` finds a canonical among `current-held-artifacts`, then fhir/registry, then
     the data source; `query-rows`, `text-parameters`.
-  - **The language** (LANGUAGE.md 5.9 to 5.12; version 2). `CREATE QUERY [name] [(param type
-    ['doc'], …)] [WITH (…)] [USING table = 'canonical' ['display'], …] AS <sql> [DIALECT 'd' AS
-    <sql>]…` and `CREATE SQL VIEW …` (no parameters). Four keywords (QUERY SQL USING DIALECT);
-    no new token. The SQL is the SOURCE TEXT from its first token to its last (`sql : QUOTED |
-    (SELECT | WITH | WORD) stok*`, stok every token but `;` and DIALECT): read as tokens only to
-    find its end; SQL the tokens cannot hold is between double quotes, as it is. A statement is
-    told by the token after CREATE. Grammar in its three forms, parse.rkt beside grammar.rkt,
-    `racket parser/antlr.rkt`: brag and ANTLR agree with the hand parser on every text (numbers
-    in TESTING.md).
-  - **Tables found** (`compile.rkt` `linked`, `finish`): `USING`; else a word of the SQL that
-    names a view or SQL view of the same file (that statement is stamped `<base>/<Type>/<name>`
-    when it states no url; `#:canonical`, default `http://example.org`); else a table the caller
-    knows (`#:tables`); else **a resource type** (`sources.rkt`): `fhir.Patient p` and
+  - **Queries are SQL, in `.sql` files; compiled, not run** (the owner, the same day, of a first
+    cut that added `CREATE QUERY` and `CREATE SQL VIEW` statements to the `.sof` language: "I
+    don't know if create query is the right thing? I want to compile it, not run it. I want to
+    help close the mental gap between writing a sql query in sql and in FHIR"). No database
+    has `CREATE QUERY`, and neither does this package any more: the `.sof` language is views
+    alone again (its grammar, parser, compiler and decompiler are what they were at 5afecf3), and
+    a query is written as SQL is written. **`script.rkt`** (LANGUAGE.md section 11): a `.sql` file
+    is a script of statements separated by `;` (outside comments and quotes); a statement that
+    reads (SELECT, WITH, VALUES) is a SQLQuery, `CREATE VIEW <name> AS <query>` a SQLView (SQL's
+    own word for a view of SQL; the IG's SQLView content is the bare query, as its example);
+    each statement's comments hold the IG's annotations (`@name`, `@param: name type`,
+    `@relatedDependency: url as label`, …), so a file of one query is exactly the IG's annotated
+    SQL file (its content the file, its name the file's stem unless `@name`). A `:name` no
+    annotation declares is an error at its place; the IG builder list's notes are warnings.
+    `compile-sql` (resources with places, and warnings), `sql->resources`, `library->sql` (a
+    query through `artifact->annotated-sql`, which now writes only the annotations the SQL does
+    not already say — a kind it says none of before it, one it says after it, so the order of
+    params and dependencies survives —; a view as `CREATE VIEW name AS`), `resources->sql`.
+    The SQL is tokenized by the source language's lexer only to find the FHIRPath after an alias
+    (`sql-tokens`: comments masked, a character the lexer takes for no token read as space).
+    `raco sql-on-fhir compile x.sql [-o dir] [--with …]` writes the IG's resources and runs
+    nothing; `run x.sql` runs (the file's first query, else first view; `--name`); `decompile`
+    writes a ViewDefinition as `.sof` and a Library as SQL (mixing the two is refused).
+  - **Tables found** (`script.rkt` `linked`, `finish`): a `@relatedDependency`; else a word of the
+    SQL that names a view of the same file (that view is stamped `<base>/Library/<name>`;
+    `#:canonical`, default `http://example.org`); else a table the caller knows (`#:tables`: the
+    CLI gives the named views of `--with`, stamped `<base>/<Type>/<name>` when they state no
+    url); else **a resource type** (`sources.rkt`): `fhir.Patient p` and
     `p.<FHIRPath>` (the alias and, with no space, names, calls, indexers). For each alias a
     ViewDefinition `<statement>_<alias>` is DERIVED (a column for each distinct path, named by
     the names the path walks) and the SQL rewritten to select `p."column"` from it. So a data
-    scientist writes one statement and no ViewDefinition; what comes out is still only what the
-    IG defines. Bare SQL only: SQL in quotes is taken as it stands.
-  - **The law** (`decompile.rkt` `library->sof`, `resource->sof`, `resources->sof`):
-    `(sof->resources (resource->sof r)) = (list r)` for the IG's five example Libraries, the
-    document's, and 400 grown at random; the sugar is never written back (resource first).
-    Refused by name: a parameter type outside the six, a non-`in` parameter, a relatedArtifact
-    that is no dependency, a dialect's SQL before the default.
-  - **Run** (`cli.rkt`): `run` takes a file's statement by `--name`, else its first query, else
-    its first SQL view, else its first view; the file's other statements are held as its tables;
-    `--param name=value` (typed by the declaration), `--with <file|dir>` (more definitions:
-    `.sof`, annotated `.sql`, JSON, Bundles); `.sql` files run and compile; `decompile --sql`.
-    `workspace.rkt`: every statement an artifact (Libraries at `<canonical>/Library/<name>`), a
-    query of one file reads a view of another by name (two passes in `artifacts`; the registry
-    at `run`), `run` runs the query (`entry`, `parameters`).
+    scientist writes SQL and no ViewDefinition; what comes out is still only what the IG defines.
+  - **The law** (tests/language-test.rkt, section 11): a Library written as SQL compiles to it
+    again (a query but for its SQL text, which the IG defines as the file), and written again is
+    the same text, over 400 Libraries grown at random; what an annotation cannot say (`url`, a
+    dialect's SQL) is refused by name — so the IG's own example Libraries, which have urls, are
+    not written as SQL (they are held by library.rkt's law as data).
+  - **Run**: `--param name=value` (typed by the declaration; one not given is NULL, said on
+    stderr and in a workspace run's notes: `parameters-not-given`), `--with <file|dir>` (more
+    definitions: `.sof`, `.sql`, JSON, Bundles). An element a `<alias>.<path>` reads that the type
+    lacks is said at its place before the run (the derived views through `path-problems`).
   - **Found on the way**: tests/grammar-corpus.rkt's `brag-outcome` guessed "the text ran out"
     by appending a copy of the last token and looking for a moved error; when the copy made the
     text a STATEMENT (`… ( )` plus `)`) it said the last token was refused. The other languages
@@ -614,5 +625,7 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
     nested SELECT and select from it); the derived views' `unread` notes and path warnings at
     run (a view's are said, a query's are not); SQL for other dialects is carried, not run or
     translated; pushing a query's WHERE down into the views (each table is made whole); the
-    IG's Parquet output and `source`; fhir-mcp's own `.sql` workspace tables (SQL over views,
-    older than this) are not yet stated as SQLViews; a `.sof` Library's Provenance content type.
+    IG's Parquet output and `source`; **a workspace**: fhir-mcp's own `.sql` tables (SQL over the
+    views, older than this) do not go through script.rkt, so `fhir.<Type>` is no table there yet —
+    making them SQLViews compiled by script.rkt is the next step (the two readings of a bare
+    `SELECT` in a `.sql` file differ: fhir-mcp's a table named by the file, script.rkt's a query).
