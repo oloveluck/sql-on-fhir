@@ -40,6 +40,8 @@ FHIR system: @secref["formats"].}
 @item{@bold{Use a view from a program}, as rows in Racket or as a FHIR operation over HTTP:
 @secref["racket"] and @secref["operation"].}
 @item{@bold{Write a view as text}, a short SQL-like file, in place of the JSON: @secref["text"].}
+@item{@bold{Ask a question in SQL}, counting, grouping and joining, straight over the records or
+over your views, with no view written by hand: @secref["queries"].}
 @item{@bold{See everything the package does, as one list}, with what it does not do:
 @secref["features"].}]
 
@@ -492,6 +494,112 @@ see which, run a view with only that path as a column.}
 @item{@bold{A file that is not JSON}: @tt{sql-on-fhir: view.json is not JSON: …}, with the place
 reading stopped.}]
 
+@section[#:tag "queries"]{Asking a question: queries}
+
+A view makes a table. It cannot count, group, sort or join, because a ViewDefinition has no words
+for those; they are SQL's. So the standard has a second kind of resource, a @italic{SQLQuery}: a
+FHIR Library that holds a SQL statement, the tables it reads and the parameters it takes. In a
+@tt{.sof} file you write the SQL; the Library, and the views the SQL needs, are made for you.
+
+@subsection{A question over the records}
+
+Here is @tt{by_sex.sof}, over the two patients of @secref["first"]:
+
+@verbatim|{CREATE QUERY by_sex AS
+SELECT p.gender AS sex, count(*) AS patients, min(p.birthDate) AS eldest
+FROM fhir.Patient p
+GROUP BY p.gender
+ORDER BY sex}|
+
+@verbatim|{$ raco sql-on-fhir run by_sex.sof data/ --format csv
+sex,patients,eldest
+female,1,1974-12-25
+male,1,1990-03-01}|
+
+After @tt{AS} stands ordinary SQL (this package runs it in SQLite). Two things in it are not
+ordinary:
+
+@itemlist[
+@item{@tt{fhir.Patient p} names the Patient records as a table called @tt{p}. Any kind of record
+can stand there: @tt{fhir.Observation o}, @tt{fhir.Encounter e}.}
+@item{@tt{p.gender} and @tt{p.birthDate} are FHIRPath, the same paths a view's columns use,
+written directly after the table's name with no space: @tt{p.name.family.first()},
+@tt{o.value.ofType(Quantity).value}. Each gives the value of the path for that row's record. A
+path must give one value, so write @tt{.first()} where a part of the record repeats.}]
+
+Records join as tables do, on the keys of @secref["keys"]:
+@tt{JOIN fhir.Observation o ON o.subject.getReferenceKey(Patient) = p.getResourceKey()}.
+
+@subsection{What the statement becomes}
+
+Nothing here goes beyond the standard. @tt{compile} writes what the statement is: a ViewDefinition
+for the table, with a column for each path the SQL read, and the Library with the SQL rewritten to
+select from that table.
+
+@verbatim|{$ raco sql-on-fhir compile by_sex.sof -o out
+out/by_sex_p.view.json
+out/by_sex.library.json}|
+
+Decompiling those two files shows them as text:
+
+@verbatim|{$ raco sql-on-fhir decompile out/by_sex_p.view.json out/by_sex.library.json
+CREATE VIEW by_sex_p
+  WITH (url = 'http://example.org/ViewDefinition/by_sex_p',
+        status = 'draft')
+AS
+SELECT
+  gender,
+  birthDate
+FROM Patient;
+
+CREATE QUERY by_sex
+  USING by_sex_p = 'http://example.org/ViewDefinition/by_sex_p'
+AS
+SELECT p."gender" AS sex, count(*) AS patients, min(p."birthDate") AS eldest
+FROM by_sex_p p
+GROUP BY p."gender"
+ORDER BY sex;}|
+
+So another SQL on FHIR tool can take the two JSON files and run the same question.
+
+@subsection{Views, parameters, and queries that build on each other}
+
+A file may state views as well, and a query selects from a view by its name. A query may take
+parameters: declare each after the query's name with its type (@tt{string}, @tt{integer},
+@tt{date}, @tt{dateTime}, @tt{boolean} or @tt{decimal}) and write it @tt{:name} in the SQL. This is
+@tt{report.sof}:
+
+@verbatim|{CREATE VIEW patients WITH (status = 'active') AS
+SELECT getResourceKey() AS id, name.family.first() AS family, birthDate AS born
+FROM Patient;
+
+CREATE QUERY born_before (day date 'patients born before this day') AS
+SELECT family, born
+FROM patients
+WHERE born < :day
+ORDER BY born}|
+
+@verbatim|{$ raco sql-on-fhir run report.sof data/ --format csv --param day=1980-01-01
+family,born
+Lee,1974-12-25}|
+
+@tt{run} runs the file's query; its other statements are the tables the query may read.
+@tt{--name patients} runs another statement of the file. Write a view, in place of
+@tt{fhir.Patient p}, when you need one row per repeated item (@secref["rows"]) or the same table in
+several queries.
+
+@tt{CREATE SQL VIEW name AS} followed by SQL is a query that other queries select from, by its
+name, as they would from a view. @tt{USING table = 'address'} before @tt{AS} names a table that is
+defined somewhere else, by the address (the canonical url) of its ViewDefinition.
+
+A value given with @tt{--param} is handed to the database beside the SQL, never pasted into it. A
+mistake the text shows is said before anything runs:
+
+@verbatim|{sql-on-fhir: bad.sof:2:1: the SQL reads `:since`, which is no parameter of the query: declare it — CREATE QUERY recent (since string)}|
+
+A mistake only the database can see, such as a column that does not exist, is the database's
+message when the query runs.
+
 @section{Running it}
 
 @subsection{Command line}
@@ -500,8 +608,9 @@ The command you will use is @tt{run}. The others are for people working on the p
 
 @tabular[#:style 'boxed #:sep @hspace[2]
 (list (list @tt{raco sql-on-fhir run view.sof data/ [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]} @elem{a view (source text, JSON, or a @hash-lang[] @tt{sql-on-fhir} module of any extension) over a directory, Bundle or resource})
+      (list @tt{raco sql-on-fhir run report.sof data/ [--param name=value] [--name statement] [--with file-or-folder]} @elem{a file that states a query (@secref["queries"]): the query, with a value for each parameter; another statement by its name; more definitions a query's tables are looked for in})
       (list @tt{raco sql-on-fhir compile view.sof [-o dir]} @elem{the views a text states, as the standard's JSON; with @tt{-o}, each in a file of that folder (@secref["text"])})
-      (list @tt{raco sql-on-fhir decompile view.json} "a view given as JSON, as text")
+      (list @tt{raco sql-on-fhir decompile view.json} "a view, a SQL query or a SQL view given as JSON, as text")
       (list @tt{raco sql-on-fhir features [<table>] [--json]} @elem{everything the package does, as a list (@secref["features"])})
       (list @tt{raco sql-on-fhir tck [-v]} @elem{the shared test suite, with its report; @tt{-v} prints each failure})
       (list @tt{raco sql-on-fhir regen} @elem{regenerate the ViewDefinition model from the specification's package in @tt{spec/}})
@@ -724,6 +833,10 @@ program can call them.
 @tt{$sql-run} answers CSV, NDJSON or JSON as a FHIR @tt{Binary} resource (the text, base64-encoded)
 and @tt{fhir} as a @tt{Parameters} of rows. The view is given directly, or named by its url
 (@tt{#:subjectCanonical}) or its reference (@tt{#:subjectReference}) and found in the data source.
+The subject may also be a SQLQuery or a SQLView (@secref["queries"]): its SQL is run over the
+tables it names, each found by its canonical url among what the caller holds
+(@racket[current-held-artifacts]), what the program has registered, and the data source;
+@tt{#:parameters} (a @tt{Parameters} resource) gives the query's parameters their values.
 The data is the data source's, or records given with @tt{#:resource}. @tt{#:patient} keeps one
 patient's records and @tt{#:group} those of a Group's members (a patient or a group the data source
 does not hold is refused), @tt{#:_since} those updated after a time, @tt{#:_limit} the first rows,
@@ -820,9 +933,14 @@ definition the source does not have.
 @section[#:tag "limits"]{Limits}
 
 @itemlist[
-@item{@bold{No database.} The command makes the table; it does not run SQL. Views are evaluated in
-memory, one list of rows per view. To query the result, load the CSV or NDJSON into the database or
-spreadsheet you use, or work in a fhir-mcp workspace, where views are tables.}
+@item{@bold{The database is SQLite, in memory, for the length of one command.} A query's SQL is run
+there, over tables made from your views (@secref["queries"]); nothing is kept. SQL written for
+another database's dialect is carried in the Library (@tt{DIALECT 'postgresql' AS …}) and not run
+here. Each table a query reads is made whole before the SQL runs: a query over a very large folder
+reads every record of the kinds it names.}
+@item{@bold{A path in a query gives one value.} @tt{p.name.given} of a patient with two given
+names fails, as a view's column would; write @tt{.first()}, or write a view with a row for each
+item (@secref["rows"]) and select from it.}
 @item{@bold{The command line reads data as FHIR R6 unless told otherwise}
 (@secref["versions"]), and it does not look at the records to find out. A path to an element the
 version does not have gets a message, and so does an element of the records that the version does
@@ -835,9 +953,8 @@ reads that element (@secref["refused"]); the value itself is not repaired.}
 @item{@bold{The warnings about data are the command line's and the workspace's.} A program that
 calls @racket[view-rows] or @tt{$sql-run} gets the rows alone, unless it sets
 @racket[current-read-log] and reads what was left out from it.}
-@item{@bold{@tt{$sql-run}} runs a ViewDefinition only. The specification's SQLQuery and SQLView
-Libraries (SQL over views), reading from an external @tt{source}, and Parquet output are answered
-@tt{not-supported}. @tt{context} is accepted and unused: it supplies what a Library depends on.}
+@item{@bold{@tt{$sql-run}} runs a ViewDefinition, a SQLQuery or a SQLView. Reading from an
+external @tt{source} and Parquet output are answered @tt{not-supported}.}
 @item{@bold{@tt{$sql-export}} finishes at once, with the results inside its answer as Binaries.
 There is no background job, polling, cancellation or download address.}
 @item{@bold{Columns.} A column's @tt{type} is not checked against the values its path gives, and
@@ -862,6 +979,9 @@ absolute address gives an empty cell.}]
 @item{@bold{Bundle}: one FHIR file that holds many resources.}
 @item{@bold{R4}, @bold{R5}, @bold{R6}: versions of FHIR (4.0.1, 5.0.0, and 6.0.0 as it stands in ballot).
 A few elements differ between them.}
+@item{@bold{SQLQuery}, or @bold{query}: the standard's resource for a SQL statement over the
+tables views make, a FHIR Library holding the SQL, the tables it reads and its parameters. A
+@bold{SQLView} is the same, read by other queries as a table (@secref["queries"]).}
 @item{@bold{ViewDefinition}, or @bold{view}: the JSON file that describes a table over one kind of
 resource: its filters and its columns.}
 @item{@bold{Column}: a name and a path; @bold{row}: one line of the table, for one resource or one
@@ -938,10 +1058,19 @@ without it the record is read as R6, which has no such element, and the cell is 
 @subsection[#:style 'unnumbered]{@tt{sql-on-fhir/compile}}
 @defmodule[sql-on-fhir/compile]
 
-Source text (@secref["text"]) to ViewDefinitions.
+Source text (@secref["text"], @secref["queries"]) to the resources it states.
+
+@defproc[(sof->resources [text string?] [source any/c #f] [#:canonical base string? default-canonical]
+                         [#:tables tables (hash/c string? string?) (hash)]) (listof hash?)]{
+The resources a source text states, as JSON, in the text's order: a ViewDefinition for each view,
+a Library for each query and SQL view, and before a Library the ViewDefinitions derived for the
+records its SQL names as tables. @racket[base] is where a statement that another reads is said to
+be when it states no @tt{url}; @racket[tables] are the tables known besides the file's own, each
+a name and the canonical url of its ViewDefinition or SQL view.}
+@defthing[default-canonical string?]{@tt{"http://example.org"}.}
 
 @defproc[(sof->views [text string?] [source any/c #f]) (listof hash?)]{
-The ViewDefinitions a source text states (@secref["text"]), as JSON, one to a statement. A problem
+The ViewDefinitions among the resources a source text states (@secref["text"]), as JSON. A problem
 of the text is raised as an @tt{exn:fail:diagnostic} at its line and column; @racket[source] names
 the file in it. This translates and checks the text; whether each result is a view by the
 standard's definition is @racket[read-sof]'s to say.}
@@ -965,7 +1094,14 @@ A ViewDefinition as the statement that compiles to exactly it. Raises
 @racket[exn:fail:unwritable] when the view holds something the language has no place for (an
 element's own id or extensions below the top level, an empty list).}
 @defproc[(views->sof [views (listof hash?)]) string?]{Several, as one file's text: each statement ended by @tt{;}.}
-@defstruct[(exn:fail:unwritable exn:fail:user) ()]{What @racket[view->sof] raises, its message saying what cannot be written.}
+@defproc[(library->sof [library hash?]) string?]{
+A SQLQuery or a SQLView (a Library, as JSON) as the @tt{CREATE QUERY} or @tt{CREATE SQL VIEW}
+statement that compiles to exactly it.}
+@defproc[(resource->sof [resource hash?]) string?]{@racket[view->sof] or @racket[library->sof], by what the resource is.}
+@defproc[(resources->sof [resources (listof hash?)]) string?]{
+Several, as one file's text. Refused when the text, read as one file, would not state the same
+resources.}
+@defstruct[(exn:fail:unwritable exn:fail:user) ()]{What these raise, the message saying what cannot be written.}
 
 @subsection[#:style 'unnumbered]{@tt{sql-on-fhir/features}}
 @defmodule[sql-on-fhir/features]
@@ -1035,6 +1171,12 @@ subject, its result a Binary. @tt{#:_format "fhir"} is refused, as the definitio
 @defproc[(view-rows [view hash?] [resources (or/c (listof hash?) #f) #f]) (listof hash?)]{
 Rows as hashes for a ViewDefinition given as JSON (strictly parsed); @racket[resources] default to
 the data source's.}
+@defparam[current-held-artifacts held (listof hash?)]{
+The ViewDefinitions and Libraries (JSON) a caller holds beside the data source: where a query's
+tables are looked for first, by canonical url.}
+@defproc[(query-rows [library hash?] [parameters (or/c hash? #f) #f]) (values (listof symbol?) (listof hash?))]{
+A SQLQuery or a SQLView run over the tables it names: its column names, and its rows as hashes.
+@racket[parameters] is a @tt{Parameters} resource with a value for each parameter of the query.}
 @deftogether[(
 @defparam[current-read-log log (or/c #f read-log?)]
 @defproc[(make-read-log) read-log?]

@@ -103,29 +103,16 @@
   (eprintf "sql-on-fhir: ~a\n" (apply format fmt args))
   (exit 1))
 
-;; read-view : path -> (values ViewDefinition-jsexpr loc|#f)   the view a file holds, and, for source
-;; text, where its statement begins: a `#lang sql-on-fhir` module (whatever its extension: `.rkt`,
-;; `.sof`) by its first view; source text (LANGUAGE.md) by its first statement; else the file as
-;; JSON. A module that does not compile or run, text that does not compile and unreadable JSON are
-;; each the error's own message, exit 1.
-(define (read-view f)
-  (cond
-    [(module-file? f)
-     (define rs (with-handlers ([exn:fail? (lambda (e) (fail "~a" (module-error-text f e)))])
-                  (dynamic-require (path->complete-path f) 'resources
-                                   (lambda () (fail "~a is not a #lang sql-on-fhir module (it provides no views)" f)))))
-     (define views (if (list? rs) rs (list rs)))
-     (when (null? views) (fail "~a defines no ViewDefinition" f))
-     (values (node->jsexpr (car views)) #f)]
-    [((dynamic-require sof-module 'source-text?) (file->string f))
-     (define views (source-views f))
-     (when (null? views) (fail "~a states no view" f))
-     (values ((dynamic-require compile-module 'compiled-view) (car views))
-             ((dynamic-require compile-module 'compiled-loc) (car views)))]
-    [else
-     (values (with-handlers ([exn:fail:read? (lambda (e) (fail "~a is not JSON: ~a" f (exn-message e)))])
-               (call-with-input-file f read-json))
-             #f)]))
+;; module-resources : path -> (listof resource)   what a `#lang sql-on-fhir` module provides (whatever
+;; the file's extension: `.rkt`, `.sof`), as JSON. A module that does not compile or run is the
+;; error's own message, exit 1.
+(define (module-resources f)
+  (define rs (with-handlers ([exn:fail? (lambda (e) (fail "~a" (module-error-text f e)))])
+               (dynamic-require (path->complete-path f) 'resources
+                                (lambda () (fail "~a is not a #lang sql-on-fhir module (it provides no views)" f)))))
+  (define all (if (list? rs) rs (list rs)))
+  (when (null? all) (fail "~a defines no ViewDefinition" f))
+  (map node->jsexpr all))
 ;; source-views : path -> (listof Compiled)   a file of source text as its views, each held to what a
 ;; ViewDefinition is (sof.rkt); a problem is `file:line:col: message`, exit 1
 (define (source-views f) (source-views* f (file->string f)))
@@ -164,7 +151,7 @@
 (define (definitions-of f)
   (cond
     [(sql-file? f) (list (cons (annotated-library f) #f))]
-    [(module-file? f) (let-values ([(v _) (read-view f)]) (list (cons v #f)))]
+    [(module-file? f) (for/list ([r (in-list (module-resources f))]) (cons r #f))]
     [((dynamic-require sof-module 'source-text?) (file->string f))
      (for/list ([c (in-list (source-views f))])
        (cons ((dynamic-require compile-module 'compiled-view) c) ((dynamic-require compile-module 'compiled-loc) c)))]

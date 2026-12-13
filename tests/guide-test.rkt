@@ -156,3 +156,26 @@
   (check-equal? (diagnostic-message (status-problem "view.json" "{}" (hasheq 'resource "Patient")))
                 "no `status` (the standard requires it: \"draft\", \"active\", \"retired\" or \"unknown\")")
   (check-true (quoted? "warning: view.json:1:1: no `status` (the standard requires it: \"draft\", \"active\", \"retired\" or \"unknown\")")))
+
+;; ---- queries ----
+(test-case "the guide's query, over the worked example's patients, gives the table the text shows"
+  (define source (cadr (regexp-match #px"```sof-query\n(.*?)```" text)))
+  (define stated (map compiled-view (read-sof source)))
+  ;; a ViewDefinition derived for the resources the SQL reads, and the query
+  (check-equal? (map (lambda (r) (hash-ref r 'resourceType)) stated) '("ViewDefinition" "Library"))
+  (define csv
+    (parameterize ([(dynamic-require 'sql-on-fhir/operations 'current-held-artifacts) stated]
+                   [(dynamic-require 'fhir/data-source 'current-data-source) ((dynamic-require 'fhir/data-source 'resources->data-source) patients)])
+      ($sql-run (last stated) #:_format "csv"
+                #:parameters (hasheq 'resourceType "Parameters" 'parameter (list (hasheq 'name "born_before" 'valueDate "2000-01-01"))))))
+  (define shown (cadr (regexp-match #px"as CSV:\n```\n(sex,.*?)```" text)))
+  (check-equal? (bytes->string/utf-8 ((dynamic-require 'net/base64 'base64-decode) (string->bytes/utf-8 (hash-ref csv 'data))))
+                (regexp-replace* #rx"\n" shown "\r\n")))
+
+(test-case "the problems of a query are said as the guide says them"
+  (define (said text)
+    (with-handlers ([exn:fail:diagnostic? (lambda (e) (diagnostic-message (exn:fail:diagnostic-diagnostic e)))]) (read-sof text) #f))
+  (check-regexp-match #rx"^the SQL reads `:since`, which is no parameter of the query" (said "CREATE QUERY q AS SELECT :since"))
+  (check-equal? (said "CREATE QUERY q AS SELECT a # b") "unrecognized text `#`")
+  (check-true (string-contains? text "the SQL reads `:since`, which is no parameter of the query")))
+

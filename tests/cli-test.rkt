@@ -260,7 +260,7 @@
   ;; and the JSON it wrote runs as the text did
   (check-equal? (cadr (run "views/patients.view.json" "data/" "--format" "csv")) (cadr (run "patients.sof" "data/" "--format" "csv")))
   ;; what is no ViewDefinition has no text
-  (check-equal? (command "decompile" "data/ann.json") (list 1 "" "sql-on-fhir: data/ann.json cannot be written as source text: the resource is a Patient\n")))
+  (check-equal? (command "decompile" "data/ann.json") (list 1 "" "sql-on-fhir: data/ann.json cannot be written as source text: the resource is a Patient: a statement is a ViewDefinition, a SQLQuery or a SQLView\n")))
 
 (test-case "the manual's decompiled view is what decompile prints for the guide's view"
   (define guide-view (cadr (regexp-match #px"```view\n(.*?)```" (file->string (build-path (collection-path "sql-on-fhir") "guide.md")))))
@@ -269,5 +269,76 @@
   (check-equal? (car printed) 0)
   (check-true (string-contains? (file->string (build-path (collection-path "sql-on-fhir") "scribblings" "sql-on-fhir.scrbl"))
                                 (string-append "$ raco sql-on-fhir decompile bp_readings.view.json\n" (cadr printed)))))
+
+
+;; ---- queries and SQL views ------------------------------------------------------------------------
+(make-directory (build-path dir "clinic"))
+(void (write! "clinic/all.json"
+              "{\"resourceType\":\"Bundle\",\"type\":\"collection\",\"entry\":["
+              "{\"resource\":{\"resourceType\":\"Patient\",\"id\":\"p1\",\"gender\":\"female\",\"birthDate\":\"1980-05-01\"}},"
+              "{\"resource\":{\"resourceType\":\"Patient\",\"id\":\"p2\",\"gender\":\"male\",\"birthDate\":\"1975-01-01\"}},"
+              "{\"resource\":{\"resourceType\":\"Patient\",\"id\":\"p3\",\"gender\":\"female\",\"birthDate\":\"1999-09-09\"}},"
+              "{\"resource\":{\"resourceType\":\"Observation\",\"id\":\"o1\",\"status\":\"final\",\"code\":{\"coding\":[{\"system\":\"http://loinc.org\",\"code\":\"4548-4\"}]},"
+              "\"subject\":{\"reference\":\"Patient/p1\"},\"valueQuantity\":{\"value\":7.1}}},"
+              "{\"resource\":{\"resourceType\":\"Observation\",\"id\":\"o2\",\"status\":\"final\",\"code\":{\"coding\":[{\"system\":\"http://loinc.org\",\"code\":\"4548-4\"}]},"
+              "\"subject\":{\"reference\":\"Patient/p3\"},\"valueQuantity\":{\"value\":9.4}}},"
+              "{\"resource\":{\"resourceType\":\"Observation\",\"id\":\"o3\",\"status\":\"final\",\"code\":{\"coding\":[{\"system\":\"http://loinc.org\",\"code\":\"4548-4\"}]},"
+              "\"subject\":{\"reference\":\"Patient/p2\"},\"valueQuantity\":{\"value\":6.0}}}]}"))
+
+(test-case "a file that states a query: run runs the query, over the tables the file states"
+  (write! "report.sof"
+          "CREATE VIEW patients WITH (status = 'active') AS"
+          "SELECT getResourceKey() AS id, gender, birthDate AS born FROM Patient;"
+          ""
+          "CREATE SQL VIEW women AS"
+          "SELECT id, born FROM patients WHERE gender = 'female';"
+          ""
+          "CREATE QUERY born_since (since date 'the earliest birth date') AS"
+          "SELECT id, born FROM women WHERE born >= :since ORDER BY born")
+  (check-equal? (run "report.sof" "clinic/all.json" "--format" "csv" "--param" "since=1990-01-01") (list 0 "id,born\r\np3,1999-09-09\r\n" ""))
+  (check-equal? (run "report.sof" "clinic/all.json" "--format" "csv" "--param" "since=1970-01-01")
+                (list 0 "id,born\r\np1,1980-05-01\r\np3,1999-09-09\r\n" ""))
+  ;; another statement by its name: a SQL view, a view
+  (check-equal? (run "report.sof" "clinic/all.json" "--format" "csv" "--name" "women") (list 0 "id,born\r\np1,1980-05-01\r\np3,1999-09-09\r\n" ""))
+  (check-equal? (cadr (run "report.sof" "clinic/all.json" "--format" "csv" "--name" "patients"))
+                "id,gender,born\r\np1,female,1980-05-01\r\np2,male,1975-01-01\r\np3,female,1999-09-09\r\n")
+  ;; what is wrong with the call is one line
+  (check-equal? (run "report.sof" "clinic/all.json" "--param" "sinse=1990-01-01")
+                (list 1 "" "sql-on-fhir: `parameters`: the subject declares no parameter `sinse` (it declares since)\n"))
+  (check-equal? (run "report.sof" "clinic/all.json" "--name" "nobody")
+                (list 1 "" "sql-on-fhir: report.sof states nothing named nobody (it states patients, women, born_since)\n"))
+  (check-equal? (run "report.sof" "clinic/all.json" "--name" "patients" "--param" "since=1990-01-01")
+                (list 1 "" "sql-on-fhir: --param: a view takes no parameters (a query does: CREATE QUERY name (parameter type) AS …)\n")))
+
+(test-case "resources as tables: a query with no view written, run; compiled; decompiled; as a .sql file"
+  (write! "hba1c.sof"
+          "CREATE QUERY hba1c_by_sex (code string) AS"
+          "SELECT p.gender AS sex, count(*) AS tests, avg(o.value.ofType(Quantity).value) AS mean"
+          "FROM fhir.Patient p"
+          "JOIN fhir.Observation o ON o.subject.getReferenceKey(Patient) = p.getResourceKey()"
+          "WHERE o.code.coding.where(system = 'http://loinc.org').code.first() = :code"
+          "GROUP BY p.gender ORDER BY sex")
+  (define expected "sex,tests,mean\r\nfemale,2,8.25\r\nmale,1,6.0\r\n")
+  (check-equal? (run "hba1c.sof" "clinic/all.json" "--format" "csv" "--param" "code=4548-4") (list 0 expected ""))
+  ;; a mistake in the text is at its line and column
+  (write! "bad-query.sof" "CREATE QUERY q AS" "SELECT p.id FROM fhir.Patient p WHERE p.gender = :sex")
+  (check-equal? (run "bad-query.sof" "clinic/all.json")
+                (list 1 "" "sql-on-fhir: bad-query.sof:2:1: the SQL reads `:sex`, which is no parameter of the query: declare it — CREATE QUERY q (sex string)\n"))
+  ;; compiled: the two views derived and the Library, each in its file
+  (check-equal? (command "compile" "hba1c.sof" "-o" "out")
+                (list 0 "out/hba1c_by_sex_p.view.json\nout/hba1c_by_sex_o.view.json\nout/hba1c_by_sex.library.json\n" ""))
+  ;; the Library as JSON runs, its tables found among what --with names
+  (check-equal? (run "out/hba1c_by_sex.library.json" "clinic/all.json" "--with" "out" "--format" "csv" "--param" "code=4548-4") (list 0 expected ""))
+  (check-equal? (car (run "out/hba1c_by_sex.library.json" "clinic/all.json" "--param" "code=4548-4")) 1)
+  ;; decompiled: the statement; with --sql, the IG's annotated SQL, which runs too
+  (define statement (command "decompile" "out/hba1c_by_sex.library.json"))
+  (check-equal? (car statement) 0)
+  (check-regexp-match #rx"^CREATE QUERY hba1c_by_sex \\(code string\\)\n  USING hba1c_by_sex_p = 'http://example.org/ViewDefinition/hba1c_by_sex_p'," (cadr statement))
+  (define annotated (command "decompile" "--sql" "out/hba1c_by_sex.library.json"))
+  (check-regexp-match #rx"@name: hba1c_by_sex\n.*-- @param: code string\n-- @relatedDependency: http://example.org/ViewDefinition/hba1c_by_sex_p as hba1c_by_sex_p\n" (cadr annotated))
+  (write! "hba1c.sql" (cadr annotated))
+  (check-equal? (run "hba1c.sql" "clinic/all.json" "--with" "out" "--format" "csv" "--param" "code=4548-4") (list 0 expected ""))
+  (check-equal? (command "decompile" "--sql" "out/hba1c_by_sex_p.view.json")
+                (list 1 "" "sql-on-fhir: out/hba1c_by_sex_p.view.json is no SQL query: --sql writes a Library of SQL as a .sql file\n")))
 
 (delete-directory/files dir)

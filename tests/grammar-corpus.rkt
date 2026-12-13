@@ -75,7 +75,7 @@
 ;; brag-outcome : text -> Outcome   the parser brag builds from parser/grammar.rkt. Its tree is
 ;; syntax: a rule's name stays, a token is found again by its place. Its error names a place: the
 ;; token there is the one refused — unless it is the last and a copy of it put after it moves the
-;; error onto the copy, which is how brag says that the text ran out.
+;; error onto the copy, or makes the text a statement, which is how brag says that the text ran out.
 (define (brag-outcome text)
   (define toks (tokenize text))
   (define all (vector->list toks))
@@ -90,7 +90,8 @@
     (define l (last all))
     (with-handlers ([exn:fail? (lambda (e) (let ([p (error-position e)]) (and p (> p last-position))))])
       (g:parse-to-datum (thunk (append (placed all) (list (token (tok-type l) (tok-text l) #:position (+ last-position 100000) #:line 1 #:column 0)))))
-      #f))
+      ;; with the copy the text is a statement (`… ( )` and one more `)`): more was needed
+      #t))
   (with-handlers ([exn:fail?
                    (lambda (e)
                      (define position (error-position e))

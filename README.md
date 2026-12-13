@@ -8,7 +8,8 @@ A FHIR record is a nested document: a patient holds a list of names, each with i
 table has rows and columns. [SQL on FHIR](https://build.fhir.org/ig/FHIR/sql-on-fhir-v2/) is the
 standard for getting from one to the other, by way of a *ViewDefinition*: a resource that names
 the columns you want and where each one's value is found. This package gives views a source
-language, compiles it to ViewDefinitions, and runs them over your data.
+language, compiles it to ViewDefinitions, and runs them over your data — and the same for the
+standard's SQL queries over those tables.
 
 ```sql
 -- patients.sof: one row to a patient
@@ -33,6 +34,28 @@ capitals, everything else a path into the record. `sql-on-fhir compile patients.
 ViewDefinition it states, the JSON other SQL on FHIR tools read; `decompile` turns any
 ViewDefinition back into text, without loss. A ViewDefinition written as JSON runs the same way.
 [LANGUAGE.md](LANGUAGE.md) defines the language: its grammar, and what each part compiles to.
+
+A query is SQL over those tables, and it may name the records themselves as tables, so a question
+needs no view written first:
+
+```sql
+-- hba1c.sof
+CREATE QUERY hba1c_by_sex AS
+SELECT p.gender AS sex, count(*) AS tests, avg(o.value.ofType(Quantity).value) AS mean
+FROM fhir.Patient p
+JOIN fhir.Observation o ON o.subject.getReferenceKey(Patient) = p.getResourceKey()
+GROUP BY p.gender
+```
+
+```
+$ sql-on-fhir run hba1c.sof data/ --format csv
+sex,tests,mean
+female,2,8.25
+male,1,6.0
+```
+
+`p.gender` is FHIRPath where SQL has a column. The statement compiles to what the standard defines
+for it: a ViewDefinition for each table, and a *SQLQuery* (a FHIR Library holding the SQL).
 
 ## Install
 

@@ -1101,13 +1101,13 @@ back. `tests/grammar-test.rkt` fails when:
 - the other two texts, written from any one of the three, are not the kept ones;
 - the parser in use and the parser brag builds from `parser/grammar.rkt` differ on a text: one
   reads it and the other does not, their trees are not the same token for token, or they
-  refuse it at different tokens — for any of the 7,085 texts below that are tokens throughout
-  (2,147 are read, 4,938 refused), or for ANY sequence of up to three tokens, one token of each
-  of the 37 kinds (52,060 texts);
+  refuse it at different tokens — for any of the 7,189 texts below that are tokens throughout
+  (2,173 are read, 5,016 refused), or for ANY sequence of up to three tokens, one token of each
+  of the 41 kinds (70,644 texts);
 - the brag grammar written FROM the ANTLR file, built as a parser, reads or refuses a text
-  the parser in use does not, or nests the rules another way (1,000 texts);
+  the parser in use does not, or nests the rules another way (about 1,000 texts);
 - the tokenizer in use gives other tokens than the lexical rules define, or finds text that is
-  no token at another place — for any of 8,556 texts (this document's statements, the
+  no token at another place — for any of 8,580 texts (this document's statements, the
   standard's views as section 7 writes them, 1,500 sentences derived at random from the
   grammar's own rules, each of those with one token removed, doubled, moved or replaced, and
   tokens and pieces of tokens in no order), or for ANY text of up to five characters of an
@@ -1115,9 +1115,9 @@ back. `tests/grammar-test.rkt` fails when:
 
 `tests/antlr-test.rkt` gives the grammar file to ANTLR 4.13.2 itself (where the tool is at hand:
 it is not needed to use this package): the tool reads it with no error and no warning; the lexer
-it generates gives the same tokens for each of the 8,556 texts; and of the 7,085 that are tokens
-throughout, the parser it generates and the parser in use both read 2,147, nesting the rules the
-same way in each, and both refuse 4,938, each at the same token.
+it generates gives the same tokens for each of the 8,580 texts; and of the 7,189 that are tokens
+throughout, the parser it generates and the parser in use both read 2,173, nesting the rules the
+same way in each, and both refuse 5,016, each at the same token.
 
 **How this document is held.** `tests/language-test.rkt` fails when:
 
@@ -1125,7 +1125,8 @@ same way in each, and both refuse 4,938, each at the same token.
 - the keywords of section 3.2 or the types of section 5.7 are not the lexer's and the compiler's,
   or the types are not the ones the standard's definition gives a constant;
 - an example of this document does not compile to the JSON shown after it, is not a valid view, or
-  an error example does not give the message shown;
+  an error example does not give the message shown; a file example (a query with what it reads)
+  does not compile to the JSON, or mean the text, shown after it;
 - the table of section 5 leaves out an element of the standard's ViewDefinition;
 - the law of section 7 fails on a view of the standard's shared test suite, on one of the
   standard's own example views, on an example of this document, or on one of 600 views grown at
@@ -1134,3 +1135,7 @@ same way in each, and both refuse 4,938, each at the same token.
   by the standard's definition. The other 6 are views the suite expects to be refused: 5 have no
   text (no `resource`, a `forEach` that is a number, a constant without a value), and one has a
   path that is not FHIRPath, which the compiler refuses.
+- the same law fails on a SQLQuery or SQLView: one of the standard's five example Libraries, a
+  Library of this document's examples, or one of 400 grown at random (with and without a name,
+  parameters of each type, tables, elements, SQL that is written bare and SQL that is not, SQL
+  for one database).
