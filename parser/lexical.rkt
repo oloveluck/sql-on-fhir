@@ -39,7 +39,8 @@
 ;; ---- the definition ---------------------------------------------------------------------------------
 (define keyword-names
   '("CREATE" "VIEW" "WITH" "AS" "DECLARE" "SELECT" "FROM" "REPEAT" "OR" "NULL" "UNION" "ALL"
-    "WHERE" "AND" "TYPE" "COLLECTION" "NOT" "DESCRIPTION" "TAG"))
+    "WHERE" "AND" "TYPE" "COLLECTION" "NOT" "DESCRIPTION" "TAG"
+    "QUERY" "SQL" "USING" "DIALECT"))
 
 ;; fragments : (Listof (cons symbol Re))   parts of tokens, no tokens themselves
 (define fragments

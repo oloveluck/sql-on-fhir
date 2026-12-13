@@ -25,7 +25,7 @@ grammar SqlOnFhir;
 
 // ---- parser rules: parser/grammar.rkt, rule for rule ----
 
-sofFile     : (view ';')* view? EOF ;
+sofFile     : ((view | sqlView | sqlQuery) ';')* (view | sqlView | sqlQuery)? EOF ;
 view        : header? declare? query ;
 header      : CREATE VIEW name? elements? AS ;
 name        : WORD | BACKTICK ;
@@ -58,6 +58,16 @@ path        : ptok+ | QUOTED ;
 ptok        : WORD | MEMBER | NUMBER | STRING | BACKTICK | ATLIT | SYMBOL | EQ | group ;
 group       : '(' inner* ')' | '[' inner* ']' | '{' inner* '}' ;
 inner       : ptok | ',' | ':' ;
+sqlQuery    : CREATE QUERY name? parameters? elements? using? bodies ;
+sqlView     : CREATE SQL VIEW name? elements? using? bodies ;
+parameters  : '(' parameter (',' parameter)* ')' ;
+parameter   : name WORD STRING? ;
+using       : USING dependency (',' dependency)* ;
+dependency  : name EQ STRING STRING? ;
+bodies      : AS sql dialect* | dialect+ ;
+dialect     : DIALECT STRING AS sql ;
+sql         : QUOTED | (SELECT | WITH | WORD) stok* ;
+stok        : WORD | MEMBER | NUMBER | STRING | QUOTED | BACKTICK | ATLIT | SYMBOL | EQ | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ':' | CREATE | VIEW | WITH | AS | DECLARE | SELECT | FROM | REPEAT | OR | NULL | UNION | ALL | WHERE | AND | TYPE | COLLECTION | NOT | DESCRIPTION | TAG | QUERY | SQL | USING ;
 
 // ---- lexer rules: parser/lexical.rkt. The longest match is the token; of two rules that
 // match the same text, the earlier. The marks ( ) [ ] { } , : ; are tokens by their own text.
@@ -81,6 +91,10 @@ COLLECTION       : 'COLLECTION' ;
 NOT              : 'NOT' ;
 DESCRIPTION      : 'DESCRIPTION' ;
 TAG              : 'TAG' ;
+QUERY            : 'QUERY' ;
+SQL              : 'SQL' ;
+USING            : 'USING' ;
+DIALECT          : 'DIALECT' ;
 
 WORD             : NAME ;
 MEMBER           : [.%] NAME ;

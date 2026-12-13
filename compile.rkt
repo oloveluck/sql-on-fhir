@@ -22,7 +22,8 @@
 ;;; A problem of the text is raised as an `exn:fail:diagnostic` (fhir/diagnostic) at its token.
 
 (require racket/contract racket/list racket/match racket/string
-         "parser/lexer.rkt" "parser/parse.rkt"
+         "parser/lexer.rkt" "parser/parse.rkt" "library.rkt" "sources.rkt"
+         (only-in "sql-text.rkt" sql-parameters sql-words reading-statement?)
          (only-in fhir/diagnostic diagnostic diagnostic? diagnostic-loc diagnostic-message loc loc? loc-position
                   exn:fail:diagnostic exn:fail:diagnostic? exn:fail:diagnostic-diagnostic)
          (only-in fhirpath/parser/parse parse-fhirpath))
@@ -30,17 +31,30 @@
 (provide
  (struct-out compiled)
  (contract-out
-  ;; compile-sof : text [source] -> (Listof Compiled)   every statement of the text as a
-  ;; ViewDefinition, with where it begins; raises an exn:fail:diagnostic at the first problem
-  [compile-sof (->* (string?) (any/c) (listof compiled?))]
-  ;; sof->views : text [source] -> (Listof ViewDefinition-JSON)
+  ;; compile-sof : text [source] -> (Listof Compiled)   every statement of the text as the resource
+  ;; it states, with where it begins — and before a statement's Library the ViewDefinitions derived
+  ;; for the resources its SQL reads; raises an exn:fail:diagnostic at the first problem.
+  ;; #:canonical is where a resource of the file that another reads, and states no url, is said to
+  ;; be; #:tables the tables known besides the file's own (a name -> its canonical).
+  [compile-sof (->* (string?) (any/c #:canonical string? #:tables (hash/c string? string?)) (listof compiled?))]
+  ;; sof->resources : text [source] -> (Listof JSON)   the resources, in the text's order
+  [sof->resources (->* (string?) (any/c #:canonical string? #:tables (hash/c string? string?)) (listof hash?))]
+  ;; sof->views : text [source] -> (Listof ViewDefinition-JSON)   the ViewDefinitions among them
   [sof->views (->* (string?) (any/c) (listof hash?))]
+  ;; compiled-resource : Compiled -> JSON   (`compiled-view` under the name that fits every statement)
+  [compiled-resource (-> compiled? hash?)]
+  ;; default-canonical : the base a file's resources are said to be at when nothing says otherwise
+  [default-canonical string?]
   ;; constant-types : the primitive types a constant may be declared as (DECLARE name type = value)
   [constant-types (listof string?)]
-  ;; statement-owned : the elements a statement writes itself, which WITH (…) therefore may not
-  [statement-owned (listof symbol?)]))
+  ;; statement-owned : the elements a view's statement writes itself, which WITH (…) therefore may not
+  [statement-owned (listof symbol?)]
+  ;; library-owned : the same of a CREATE QUERY or CREATE SQL VIEW statement
+  [library-owned (listof symbol?)]))
 
 (struct compiled (view loc) #:transparent)
+(define (compiled-resource c) (compiled-view c))
+(define default-canonical "http://example.org")
 
 ;; ---- text -> tree -------------------------------------------------------------------------------
 ;; parse : text source -> (values Tree starts toks)   the text's tree, where each of its trees begins
@@ -97,14 +111,32 @@
 (define (start-of tree) (hash-ref (current-starts) tree))
 
 ;; ---- tree -> ViewDefinitions --------------------------------------------------------------------
-(define (compile-sof text [source #f])
+;; A Draft is a statement before the file's other statements have had their say:
+;;   (view-draft tree json)                      a view: its ViewDefinition
+;;   (library-draft tree n artifact bodies)      a query or SQL view: its Artifact without the
+;;                                               dependencies and SQL that reading the file decides,
+;;                                               its number in the file, and its Bodies
+;; A Body is (body dialect sql toks at): the dialect (#f the default), the SQL as written, the
+;;   tokens of a bare text (#f for one in quotes: it is taken as it stands), where it begins.
+(struct view-draft (tree json) #:transparent)
+(struct library-draft (tree n artifact bodies) #:transparent)
+(struct body (dialect sql toks at) #:transparent)
+
+(define (compile-sof text [source #f] #:canonical [base default-canonical] #:tables [known (hash)])
   (parameterize ([current-source (cond [(path? source) (path->string source)] [else source])])
     (define-values (tree starts toks) (parse text (current-source)))
     (parameterize ([current-starts starts])
-      (for/list ([v (in-list (cdr tree))])
-        (compiled (view-of v toks) (tok-loc (start-of v)))))))
+      (define drafts
+        (for/list ([s (in-list (cdr tree))] [n (in-naturals 1)])
+          (case (car s)
+            [(view) (view-draft s (view-of s toks))]
+            [else (library-draft-of s n text)])))
+      (linked drafts base known text))))
 
-(define (sof->views text [source #f]) (map compiled-view (compile-sof text source)))
+(define (sof->resources text [source #f] #:canonical [base default-canonical] #:tables [known (hash)])
+  (map compiled-view (compile-sof text source #:canonical base #:tables known)))
+(define (sof->views text [source #f])
+  (filter (lambda (r) (equal? (hash-ref r 'resourceType #f) "ViewDefinition")) (sof->resources text source)))
 
 ;; statement-owned : the elements the statement itself writes
 (define statement-owned '(resourceType name resource constant select where))
@@ -147,16 +179,17 @@
       (problem t "the string ~a holds an escape there is none of: \\' \\\" \\` \\\\ \\/ \\f \\n \\r \\t \\uXXXX are the escapes" (tok-text t))))
 
 ;; ---- WITH ( … ): the view's other elements, as JSON -----------------------------------------------
-;; elements-of : (elements (element WORD value) …) -> (Listof (cons symbol jsexpr))
-(define (elements-of tree)
+;; elements-of : (elements (element WORD value) …) [owned] -> (Listof (cons symbol jsexpr))
+;; `owned` says, for each element the statement writes itself, how it is written
+(define view-owned
+  '((name . "CREATE VIEW <name>") (resource . "FROM <Resource>") (constant . "DECLARE") (select . "SELECT")
+    (where . "WHERE") (resourceType . "every view is a ViewDefinition")))
+(define (elements-of tree [owned view-owned])
   (for/fold ([acc '()] #:result (reverse acc)) ([o (in-list (cdr tree))])
     (match-define (list 'element key value) o)
     (define k (string->symbol (tok-text key)))
-    (when (memq k statement-owned)
-      (problem key "`~a` is not written in WITH (…): the statement itself says it (~a)" k
-               (case k
-                 [(name) "CREATE VIEW <name>"] [(resource) "FROM <Resource>"] [(constant) "DECLARE"]
-                 [(select) "SELECT"] [(where) "WHERE"] [else "every view is a ViewDefinition"])))
+    (cond [(assq k owned)
+           => (lambda (how) (problem key "`~a` is not written in WITH (…): the statement itself says it (~a)" k (cdr how)))])
     (when (assq k acc) (problem key "`~a` is given twice" k))
     (cons (cons k (value-of value)) acc)))
 
@@ -306,6 +339,195 @@
                                         (diagnostic-message (exn:fail:diagnostic-diagnostic e))))])
     (parse-fhirpath text))
   text)
+
+;; ---- CREATE QUERY, CREATE SQL VIEW: a Library of SQL -------------------------------------------------
+;; What the IG's package states of such a Library — its type, its profile, the content type of
+;; SQL, the kind of a dependency, the readable copy of the text — is library.rkt's, read from the
+;; generated modules; here a statement becomes that module's Artifact.
+(define library-owned '(resourceType type name parameter relatedArtifact content))
+(define (owned-by kind)
+  (define create (if (eq? kind 'query) "CREATE QUERY" "CREATE SQL VIEW"))
+  `((name . ,(string-append create " <name>"))
+    (parameter . ,(if (eq? kind 'query) "CREATE QUERY name (parameter type, …)" "a SQL view takes no parameters"))
+    (relatedArtifact . "USING table = 'canonical', or a table the SQL names")
+    (content . "AS <the SQL>")
+    (type . ,(string-append "every " create " statement is a Library of that type"))
+    (resourceType . "the statement is a Library")))
+
+;; library-draft-of : (sql-query …) | (sql-view …), its number in the file, the text -> Draft
+(define (library-draft-of tree n text)
+  (define kind (if (eq? (car tree) 'sql-query) 'query 'view))
+  (define (part name) (sub name (cdr tree)))
+  (define name (and (part 'name) (name-of (part 'name))))
+  (define elements (if (part 'elements) (elements-of (part 'elements) (owned-by kind)) '()))
+  (define params
+    (for/fold ([acc '()] #:result (reverse acc)) ([p (in-list (if (part 'parameters) (cdr (part 'parameters)) '()))])
+      (match-define (list 'parameter nm type doc ...) p)
+      (define pname (name-of nm))
+      (unless (sql-name? pname) (problem (cadr nm) "`~a` is no name a parameter takes: the SQL writes it `:name` — letters, digits and _, starting with a letter" pname))
+      (when (findf (lambda (q) (equal? (param-name q) pname)) acc) (problem (cadr nm) "the parameter `~a` is declared twice" pname))
+      (unless (member (tok-text type) parameter-types)
+        (problem type "`~a` is no type of a parameter: ~a" (tok-text type) (string-join parameter-types ", ")))
+      (cons (param pname (tok-text type) (and (pair? doc) (text-of (car doc)))) acc)))
+  (define deps
+    (for/fold ([acc '()] #:result (reverse acc)) ([d (in-list (if (part 'using) (cdr (part 'using)) '()))])
+      (match-define (list 'dependency nm canonical doc ...) d)
+      (define label (name-of nm))
+      (unless (sql-name? label) (problem (cadr nm) "`~a` is no name a table takes in SQL: letters, digits and _, starting with a letter" label))
+      (when (findf (lambda (q) (equal? (dep-label q) label)) acc) (problem (cadr nm) "the table `~a` is given twice" label))
+      (when (equal? (text-of canonical) "") (problem canonical "a table is named by the canonical of its ViewDefinition or SQL view"))
+      (cons (dep label (text-of canonical) (and (pair? doc) (text-of (car doc)))) acc)))
+  (define bodies
+    (for/fold ([acc '()] #:result (reverse acc)) ([b (in-list (cdr (part 'bodies)))])
+      (define-values (dialect-tok sql)
+        (match b [(list 'sql _ ...) (values #f b)] [(list 'dialect d sql) (values d sql)]))
+      (define dialect (and dialect-tok (text-of dialect-tok)))
+      (when dialect
+        (unless (regexp-match? #px"^[A-Za-z0-9_.+-]+$" dialect) (problem dialect-tok "~s names no dialect of SQL (~a, …)" dialect (string-join (take known-dialects 3) ", ")))
+        (when (findf (lambda (o) (equal? (body-dialect o) dialect)) acc) (problem dialect-tok "the SQL for ~a is given twice" dialect)))
+      (define ts (leaves sql))
+      (define written
+        (match sql
+          [(list 'sql (? (lambda (t) (and (tok? t) (eq? (tok-type t) 'QUOTED))) q)) (body dialect (quoted-value (tok-text q)) #f q)]
+          [_ (body dialect (substring text (tok-start (car ts)) (tok-end (last ts))) ts (car ts))]))
+      (unless (reading-statement? (body-sql written))
+        (problem (body-at written) "the SQL is not one statement that reads: it begins SELECT, WITH or VALUES, and nothing follows a `;`"))
+      (for ([p (in-list (sql-parameters (body-sql written)))])
+        (unless (findf (lambda (q) (equal? (param-name q) p)) params)
+          (problem (body-at written)
+                   (if (eq? kind 'query)
+                       "the SQL reads `:~a`, which is no parameter of the query: declare it — CREATE QUERY ~a (~a string)"
+                       "the SQL reads `:~a`: a SQL view takes no parameters (a query does: CREATE QUERY ~a (~a string))")
+                   p (or name "name") p)))
+      (cons written acc)))
+  (library-draft tree n
+                 (artifact kind name (for/fold ([h (hasheq)]) ([kv (in-list elements)]) (hash-set h (car kv) (cdr kv))) params deps '())
+                 bodies))
+
+;; ---- the file as a whole: which statement reads which --------------------------------------------
+;; linked : (Listof Draft) base known text -> (Listof Compiled)
+;; A table a statement's SQL names without saying where it is (USING) is found for it:
+;;   - `fhir.<Type> alias` is the resources of a type; a ViewDefinition is derived for it, with a
+;;     column for each path the SQL reads of the alias (sources.rkt), and stands before the Library;
+;;   - the name of a view or SQL view of the same file is that statement;
+;;   - a name among the tables the caller knows (#:tables) is that table.
+;; A statement another reads is said to be at <base>/<Type>/<name> unless it says its own url.
+(define (linked drafts base known text)
+  ;; the file's tables: a view's or a SQL view's name -> its draft (the first of a name)
+  (define own
+    (for/fold ([h (hash)]) ([d (in-list drafts)])
+      (define name
+        (cond [(view-draft? d) (hash-ref (view-draft-json d) 'name #f)]
+              [(eq? (artifact-kind (library-draft-artifact d)) 'view) (artifact-name (library-draft-artifact d))]
+              [else #f]))
+      (if (and name (sql-name? name) (not (hash-has-key? h name))) (hash-set h name d) h)))
+  (define (said-url d)
+    (if (view-draft? d) (hash-ref (view-draft-json d) 'url #f) (hash-ref (artifact-elements (library-draft-artifact d)) 'url #f)))
+  (define (url-of name d)
+    (let ([said (said-url d)])
+      (if (string? said) said (format "~a/~a/~a" base (if (view-draft? d) "ViewDefinition" "Library") name))))
+  ;; each library's statement, finished: its derived views, its Artifact, the file tables it reads
+  (define finished
+    (for/hasheq ([d (in-list drafts)] #:when (library-draft? d))
+      (values d (finish d own url-of base known text))))
+  (define read-by-another
+    (for*/fold ([h (hasheq)]) ([f (in-hash-values finished)] [name (in-list (caddr f))])
+      (hash-set h (hash-ref own name) name)))
+  (append*
+   (for/list ([d (in-list drafts)])
+     (define at (tok-loc (start-of (if (view-draft? d) (view-draft-tree d) (library-draft-tree d)))))
+     (define name (hash-ref read-by-another d #f))
+     (cond
+       [(view-draft? d)
+        (define json (view-draft-json d))
+        (list (compiled (if (and name (not (said-url d))) (hash-set json 'url (url-of name d)) json) at))]
+       [else
+        (match-define (list views a _) (hash-ref finished d))
+        (define a* (if (and name (not (said-url d)))
+                       (struct-copy artifact a [elements (hash-set (artifact-elements a) 'url (url-of name d))])
+                       a))
+        (append (for/list ([v (in-list views)]) (compiled v at))
+                (list (compiled (artifact->library a*) at)))]))))
+
+;; finish : library Draft, the file's tables, … -> (list derived-views Artifact names-of-file-tables-read)
+(define (finish d own url-of base known text)
+  (define a (library-draft-artifact d))
+  (define bodies (library-draft-bodies d))
+  (define said (map dep-label (artifact-deps a)))
+  ;; ---- the resources the SQL reads as tables ----
+  (define scans
+    (for/list ([b (in-list bodies)])
+      (if (body-toks b) (scan-sql (body-toks b) (lambda (t message) (problem t "~a" message))) (scan '() '()))))
+  ;; one table to an alias, whichever of the statement's texts names it
+  (define sources
+    (for*/fold ([acc '()] #:result (reverse acc)) ([s (in-list scans)] [src (in-list (scan-sources s))])
+      (define earlier (findf (lambda (o) (equal? (source-alias o) (source-alias src))) acc))
+      (cond [(not earlier) (cons src acc)]
+            [(equal? (source-type earlier) (source-type src)) acc]
+            [else (problem (source-tok src) "`~a` is ~a.~a in one of the statement's texts and ~a.~a in another"
+                           (source-alias src) schema-word (source-type earlier) schema-word (source-type src))])))
+  (define stem
+    (let ([name (artifact-name a)])
+      (if name
+          (let ([plain (regexp-replace* #px"[^A-Za-z0-9_]" name "_")]) (if (regexp-match? #px"^[A-Za-z]" plain) plain (string-append "q_" plain)))
+          (format "q~a" (library-draft-n d)))))
+  (define (table-of alias) (format "~a_~a" stem alias))
+  (define columns                       ; alias -> (Listof (cons path name)), in the order read
+    (for/hash ([src (in-list sources)])
+      (define alias (source-alias src))
+      (define paths
+        (for*/list ([b (in-list bodies)] [s (in-value (list-ref scans (index-of bodies b eq?)))] [r (in-list (scan-readings s))]
+                    #:when (equal? (reading-alias r) alias))
+          (define path (substring text (reading-from r) (reading-to r)))
+          (with-handlers ([exn:fail:diagnostic?
+                           (lambda (e) (problem (source-tok src) "`~a.~a` reads ~s, which is not FHIRPath: ~a" alias path path
+                                                (diagnostic-message (exn:fail:diagnostic-diagnostic e))))])
+            (parse-fhirpath path))
+          path))
+      (values alias (column-names paths))))
+  (for ([src (in-list sources)])
+    (define label (table-of (source-alias src)))
+    (when (or (member label said) (hash-has-key? own label) (hash-has-key? known label))
+      (problem (source-tok src) "the table of `~a` would be named `~a`, which names another table here: give it another alias" (source-alias src) label)))
+  (define status (let ([s (hash-ref (artifact-elements a) 'status #f)]) (if (string? s) s (hash-ref (default-elements (artifact-kind a)) 'status))))
+  (define views
+    (for/list ([src (in-list sources)])
+      (define alias (source-alias src))
+      (define cols (hash-ref columns alias))
+      (hasheq 'resourceType "ViewDefinition"
+              'name (table-of alias)
+              'url (format "~a/ViewDefinition/~a" base (table-of alias))
+              'status status
+              'resource (source-type src)
+              'select (list (hasheq 'column
+                                    (if (null? cols)
+                                        ;; a table nothing is read of still has its rows: one to a resource
+                                        (list (hasheq 'path "getResourceKey()" 'name "id"))
+                                        (for/list ([c (in-list cols)]) (hasheq 'path (car c) 'name (cdr c)))))))))
+  (define contents
+    (for/list ([b (in-list bodies)] [s (in-list scans)])
+      (content (body-dialect b)
+               (if (and (body-toks b) (pair? (scan-sources s)))
+                   (rewritten text (tok-start (car (body-toks b))) (tok-end (last (body-toks b))) s table-of
+                              (lambda (alias path) (cdr (assoc path (hash-ref columns alias)))))
+                   (body-sql b)))))
+  ;; ---- the tables the SQL names besides ----
+  (define aliases (map source-alias sources))
+  (define words (remove-duplicates (append-map (lambda (b) (sql-words (body-sql b))) bodies)))
+  (define-values (found own-read)
+    (for/fold ([found '()] [own-read '()] #:result (values (reverse found) (reverse own-read)))
+              ([w (in-list words)]
+               #:unless (or (member w said) (member w aliases) (equal? w (artifact-name a))))
+      (cond [(hash-ref own w #f) => (lambda (other) (values (cons (dep w (url-of w other) #f) found) (cons w own-read)))]
+            [(hash-ref known w #f) => (lambda (canonical) (values (cons (dep w canonical #f) found) own-read))]
+            [else (values found own-read)])))
+  (list views
+        (struct-copy artifact a
+                     [deps (append (artifact-deps a)
+                                   (for/list ([v (in-list views)]) (dep (hash-ref v 'name) (hash-ref v 'url) #f))
+                                   found)]
+                     [contents contents])
+        own-read))
 
 (module+ test
   (require rackunit (only-in fhir/diagnostic loc-line loc-column))

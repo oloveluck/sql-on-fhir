@@ -41,6 +41,12 @@
 
 ;; the tokens a path's part may be (the rule `ptok`), a bracket aside
 (define path-tokens '(WORD MEMBER NUMBER STRING BACKTICK ATLIT SYMBOL EQ))
+;; the tokens a SQL text's part may be (the rule `stok`): every token but `;`, which ends the
+;; statement, and DIALECT, which begins another text of it
+(define sql-tokens
+  '(WORD MEMBER NUMBER STRING QUOTED BACKTICK ATLIT SYMBOL EQ "(" ")" "[" "]" "{" "}" "," ":"
+    CREATE VIEW WITH AS DECLARE SELECT FROM REPEAT OR NULL UNION ALL WHERE AND TYPE COLLECTION NOT
+    DESCRIPTION TAG QUERY SQL USING))
 ;; one-of? : a token's type | #f, (Listof type) -> boolean   (the rule `member` below takes that name)
 (define (one-of? type types) (and (member type types) #t))
 ;; closer : an opening bracket -> its closing one
@@ -70,13 +76,83 @@
         (if (at? sep) (begin (take! sep) (loop (cons (one) acc))) (reverse acc))))
 
     ;; ---- the rules -----------------------------------------------------------------------------------
-    ;; sof-file : (view /";")* [view]
+    ;; sof-file : ((view | sql-view | sql-query) /";")* [view | sql-view | sql-query]
     (define (sof-file)
-      (let loop ([views '()])
-        (cond [(= i n) (cons 'sof-file (reverse views))]
-              [else (define v (view))
+      (let loop ([statements '()])
+        (cond [(= i n) (cons 'sof-file (reverse statements))]
+              [else (define s (statement))
                     (unless (= i n) (take! ";"))
-                    (loop (cons v views))])))
+                    (loop (cons s statements))])))
+    ;; a statement is told by its first two tokens: CREATE QUERY, CREATE SQL, or a view
+    (define (statement)
+      (cond [(and (at? 'CREATE) (eq? (next 1) 'QUERY)) (sql-query)]
+            [(and (at? 'CREATE) (eq? (next 1) 'SQL)) (sql-view)]
+            [else (view)]))
+    ;; sql-query : /CREATE /QUERY [name] [parameters] [elements] [using] bodies
+    (define (sql-query)
+      (define from i)
+      (take! 'CREATE) (take! 'QUERY)
+      (define nm (and (at? 'WORD 'BACKTICK) (name)))
+      (define ps (and (at? "(") (parameters)))
+      (define els (and (at? 'WITH) (elements)))
+      (define us (and (at? 'USING) (using)))
+      (node 'sql-query from (list nm ps els us (bodies))))
+    ;; sql-view : /CREATE /SQL /VIEW [name] [elements] [using] bodies
+    (define (sql-view)
+      (define from i)
+      (take! 'CREATE) (take! 'SQL) (take! 'VIEW)
+      (define nm (and (at? 'WORD 'BACKTICK) (name)))
+      (define els (and (at? 'WITH) (elements)))
+      (define us (and (at? 'USING) (using)))
+      (node 'sql-view from (list nm els us (bodies))))
+    ;; parameters : /"(" parameter (/"," parameter)* /")"
+    (define (parameters)
+      (define from i)
+      (take! "(")
+      (define all (separated parameter ","))
+      (take! ")")
+      (node 'parameters from all))
+    ;; parameter : name WORD [STRING]
+    (define (parameter)
+      (define from i)
+      (define nm (name))
+      (define type (take! 'WORD))
+      (node 'parameter from (list nm type (and (at? 'STRING) (take! 'STRING)))))
+    ;; using : /USING dependency (/"," dependency)*
+    (define (using)
+      (define from i)
+      (take! 'USING)
+      (node 'using from (separated dependency ",")))
+    ;; dependency : name /EQ STRING [STRING]
+    (define (dependency)
+      (define from i)
+      (define nm (name))
+      (take! 'EQ)
+      (define canonical (take! 'STRING))
+      (node 'dependency from (list nm canonical (and (at? 'STRING) (take! 'STRING)))))
+    ;; bodies : /AS sql dialect* | dialect+
+    (define (bodies)
+      (define from i)
+      (define first (if (at? 'AS) (begin (take! 'AS) (sql)) (dialect)))
+      (node 'bodies from (let loop ([acc (list first)]) (if (at? 'DIALECT) (loop (cons (dialect) acc)) (reverse acc)))))
+    ;; dialect : /DIALECT STRING /AS sql
+    (define (dialect)
+      (define from i)
+      (take! 'DIALECT)
+      (define which (take! 'STRING))
+      (take! 'AS)
+      (node 'dialect from (list which (sql))))
+    ;; sql : QUOTED | (SELECT | WITH | WORD) stok*
+    (define (sql)
+      (define from i)
+      (node 'sql from
+            (if (at? 'QUOTED)
+                (list (take! 'QUOTED))
+                (let loop ([acc (list (take! 'SELECT 'WITH 'WORD))])
+                  (if (one-of? (next) sql-tokens) (loop (cons (stok) acc)) (reverse acc))))))
+    ;; stok : any token but ";" and DIALECT
+    (define (stok)
+      (node 'stok i (list (apply take! sql-tokens))))
     ;; view : [header] [declare] query
     (define (view)
       (define from i)

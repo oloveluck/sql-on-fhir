@@ -37,7 +37,8 @@
 ;; definition.
 (define keywords
   '("CREATE" "VIEW" "WITH" "AS" "DECLARE" "SELECT" "FROM" "REPEAT" "OR" "NULL" "UNION" "ALL"
-    "WHERE" "AND" "TYPE" "COLLECTION" "NOT" "DESCRIPTION" "TAG"))
+    "WHERE" "AND" "TYPE" "COLLECTION" "NOT" "DESCRIPTION" "TAG"
+    "QUERY" "SQL" "USING" "DIALECT"))
 (define (keyword-word? s) (and (member s keywords) #t))
 
 (define punctuation '(#\( #\) #\[ #\] #\{ #\} #\, #\: #\;))

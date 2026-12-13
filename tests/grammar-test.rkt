@@ -190,7 +190,7 @@
   (printf "  the parser in use and the published grammar's: ~a texts, the same tree on ~a, refused at the same token on ~a\n"
           (length texts) read refused)
   ;; LANGUAGE.md, section 10, says these numbers
-  (check-equal? (list (length texts) read refused) '(7085 2147 4938)))
+  (check-equal? (list (length texts) read refused) '(7161 2142 5019)))
 
 (test-case "the hand-written parser and the parser brag builds from grammar.rkt: every sequence of up to three tokens"
   ;; one token of each kind: every keyword, every mark, and a word, a member, a number, a string,

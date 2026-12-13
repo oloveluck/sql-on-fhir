@@ -87,7 +87,7 @@ space separates tokens and is otherwise without meaning, except inside a path (s
 
 ```
 CREATE VIEW WITH AS DECLARE SELECT FROM REPEAT OR NULL UNION ALL WHERE AND TYPE COLLECTION
-NOT DESCRIPTION TAG
+NOT DESCRIPTION TAG QUERY SQL USING DIALECT
 ```
 
 A keyword is one of these words written in capitals, standing by itself. The same letters are no
@@ -154,6 +154,10 @@ COLLECTION       : 'COLLECTION' ;
 NOT              : 'NOT' ;
 DESCRIPTION      : 'DESCRIPTION' ;
 TAG              : 'TAG' ;
+QUERY            : 'QUERY' ;
+SQL              : 'SQL' ;
+USING            : 'USING' ;
+DIALECT          : 'DIALECT' ;
 
 WORD             : NAME ;
 MEMBER           : [.%] NAME ;
@@ -187,7 +191,7 @@ and `WORD`, `MEMBER`, `NUMBER`, `STRING`, `QUOTED` (quoted text), `BACKTICK` (a 
 more, `|` a choice.
 
 ```ebnf
-sof-file    : (view ";")* [view]
+sof-file    : ((view | sql-view | sql-query) ";")* [view | sql-view | sql-query]
 view        : [header] [declare] query
 header      : CREATE VIEW [name] [elements] AS
 name        : WORD | BACKTICK
@@ -220,6 +224,16 @@ path        : ptok+ | QUOTED
 ptok        : WORD | MEMBER | NUMBER | STRING | BACKTICK | ATLIT | SYMBOL | EQ | group
 group       : "(" inner* ")" | "[" inner* "]" | "{" inner* "}"
 inner       : ptok | "," | ":"
+sql-query   : CREATE QUERY [name] [parameters] [elements] [using] bodies
+sql-view    : CREATE SQL VIEW [name] [elements] [using] bodies
+parameters  : "(" parameter ("," parameter)* ")"
+parameter   : name WORD [STRING]
+using       : USING dependency ("," dependency)*
+dependency  : name EQ STRING [STRING]
+bodies      : AS sql dialect* | dialect+
+dialect     : DIALECT STRING AS sql
+sql         : QUOTED | (SELECT | WITH | WORD) stok*
+stok        : WORD | MEMBER | NUMBER | STRING | QUOTED | BACKTICK | ATLIT | SYMBOL | EQ | "(" | ")" | "[" | "]" | "{" | "}" | "," | ":" | CREATE | VIEW | WITH | AS | DECLARE | SELECT | FROM | REPEAT | OR | NULL | UNION | ALL | WHERE | AND | TYPE | COLLECTION | NOT | DESCRIPTION | TAG | QUERY | SQL | USING
 ```
 
 Five things the grammar leaves open are settled when a statement is compiled:

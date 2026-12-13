@@ -16,7 +16,7 @@
 ; block.
 ; A `/` before a token drops it from the tree (it is still required in the text).
 
-sof-file    : (view /";")* [view]
+sof-file    : ((view | sql-view | sql-query) /";")* [view | sql-view | sql-query]
 view        : [header] [declare] query
 header      : /CREATE /VIEW [name] [elements] /AS
 name        : WORD | BACKTICK
@@ -49,3 +49,13 @@ path        : ptok+ | QUOTED
 ptok        : WORD | MEMBER | NUMBER | STRING | BACKTICK | ATLIT | SYMBOL | EQ | group
 group       : "(" inner* ")" | "[" inner* "]" | "{" inner* "}"
 inner       : ptok | "," | ":"
+sql-query   : /CREATE /QUERY [name] [parameters] [elements] [using] bodies
+sql-view    : /CREATE /SQL /VIEW [name] [elements] [using] bodies
+parameters  : /"(" parameter (/"," parameter)* /")"
+parameter   : name WORD [STRING]
+using       : /USING dependency (/"," dependency)*
+dependency  : name /EQ STRING [STRING]
+bodies      : /AS sql dialect* | dialect+
+dialect     : /DIALECT STRING /AS sql
+sql         : QUOTED | (SELECT | WITH | WORD) stok*
+stok        : WORD | MEMBER | NUMBER | STRING | QUOTED | BACKTICK | ATLIT | SYMBOL | EQ | "(" | ")" | "[" | "]" | "{" | "}" | "," | ":" | CREATE | VIEW | WITH | AS | DECLARE | SELECT | FROM | REPEAT | OR | NULL | UNION | ALL | WHERE | AND | TYPE | COLLECTION | NOT | DESCRIPTION | TAG | QUERY | SQL | USING

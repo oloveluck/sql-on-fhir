@@ -1,8 +1,10 @@
 #lang racket/base
 
-;;; sof.rkt — source text as views that ARE views.
+;;; sof.rkt — source text as resources that ARE what they say.
 ;;;
-;;; compile.rkt translates the text; this module also holds each result to what a ViewDefinition
+;;; compile.rkt translates the text; this module also holds each result to what it is. A Library
+;;; (a CREATE QUERY or CREATE SQL VIEW statement) is read strictly as FHIR's Library, so an element
+;;; written in WITH (…) that a Library lacks is said. A ViewDefinition is held to what one
 ;;; is: the IG's definition of one (definition.rkt's `read-view`: the strict parse, required
 ;;; elements, required codes, the definition's rules) and what the engine refuses before it reads
 ;;; any data (view.rkt: unionAll branches of different columns, a column name used twice). Every
@@ -12,6 +14,8 @@
 (require racket/contract racket/string
          (only-in "compile.rkt" compile-sof compiled compiled? compiled-view compiled-loc)
          (only-in "definition.rkt" read-view)
+         (only-in fhir/serialize/from-json from-json)
+         (only-in fhir/result/result ok? err-error validation-error-message)
          (only-in "view.rkt" view-columns exn:fail:view?)
          (only-in fhir/diagnostic diagnostic exn:fail:diagnostic))
 
@@ -29,10 +33,15 @@
     (define (refuse fmt . args)
       (define msg (apply format fmt args))
       (raise (exn:fail:diagnostic msg (current-continuation-marks) (diagnostic 'sql-on-fhir 'compile 'error msg (compiled-loc c)))))
-    (define node (read-view (compiled-view c)))
-    (when (list? node) (refuse "not a valid ViewDefinition: ~a" (string-join node "; ")))
-    (with-handlers ([exn:fail:view? (lambda (e) (refuse "~a" (regexp-replace #rx"^eval-view: " (exn-message e) "")))])
-      (view-columns node)))
+    (cond
+      [(equal? (hash-ref (compiled-view c) 'resourceType #f) "Library")
+       (define read (from-json (compiled-view c)))
+       (unless (ok? read) (refuse "not a valid Library: ~a" (regexp-replace #rx" \\(see [^)]*\\)$" (validation-error-message (err-error read)) "")))]
+      [else
+       (define node (read-view (compiled-view c)))
+       (when (list? node) (refuse "not a valid ViewDefinition: ~a" (string-join node "; ")))
+       (with-handlers ([exn:fail:view? (lambda (e) (refuse "~a" (regexp-replace #rx"^eval-view: " (exn-message e) "")))])
+         (view-columns node))]))
   all)
 
 ;; source-text? : text -> boolean   what a file holds is told by how it begins: `{` is JSON, `(` a
@@ -61,6 +70,13 @@
   (check-equal? (refusal "SELECT (SELECT a UNION ALL SELECT b) FROM Patient")
                 "v.sof:1:1: unionAll branches disagree on columns: ((a) (b))")
   (check-equal? (refusal "SELECT FROM Patient") "v.sof:1:1: not a valid ViewDefinition: the view has no `select` (the columns of the table)")
+  ;; a query and a SQL view are Libraries, read as FHIR reads one; the view derived for a resource
+  ;; the SQL reads is held as any view
+  (check-equal? (map (lambda (c) (hash-ref (compiled-view c) 'resourceType)) (read-sof "CREATE QUERY q AS SELECT p.id FROM fhir.Patient p"))
+                '("ViewDefinition" "Library"))
+  (check-equal? (refusal "CREATE QUERY q WITH (titel = 'x') AS SELECT 1") "v.sof:1:1: not a valid Library: Library: unknown field titel")
+  (check-equal? (refusal "CREATE QUERY q AS SELECT p.id FROM fhir.Patiant p")
+                "v.sof:1:1: not a valid ViewDefinition: \"Patiant\" is not in the required value set for ViewDefinition.resource (http://hl7.org/fhir/ValueSet/resource-types)")
   ;; how a file begins says what it is
   (check-true (source-text? "-- patients\nSELECT id FROM Patient"))
   (check-true (source-text? "#lang sql-on-fhir\n\nCREATE VIEW p AS SELECT id FROM Patient"))
