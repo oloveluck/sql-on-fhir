@@ -629,3 +629,26 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
     views, older than this) do not go through script.rkt, so `fhir.<Type>` is no table there yet —
     making them SQLViews compiled by script.rkt is the next step (the two readings of a bare
     `SELECT` in a `.sql` file differ: fhir-mcp's a table named by the file, script.rkt's a query).
+
+- **A query on a FHIR server** (2026-12-13). The owner: "How can I more effectively connect the query
+  to the fhir server and allow an agent to use sql on FHIR effectively?", then "It should align with
+  the spec, I just want to make it easier to use". Nothing new is defined: the guide's `$sql-run`
+  with its own inputs, called and served.
+  - **`raco sql-on-fhir run <file> --server <base>`** (cli.rkt `run-on-server`): POST
+    `<base>/$sql-run` of a Parameters holding the subject inline (`subjectResource`), every other
+    definition the file and `--with` state that has a url as `context`, `--param` as `parameters`,
+    `--format` as `_format`, each `--patient` as `patient`, `--limit` as `_limit`; the answer is
+    printed as the server streams it, a non-2xx is `<base> answered <code>: <its issues' words>`,
+    exit 1. No data may be given with `--server` (the server's is read). The input names are the
+    generated OperationDefinition's (`input`, checked when the module loads); cli.rkt is now held by
+    tests/spec-driven-test.rkt. `--patient` and `--limit` work locally too (`run-inputs`,
+    `run-here`). tests/cli-test.rkt runs it against a stand-in server that keeps what it was sent.
+  - **A parameter's value is held to its declared type** (operations.rkt `value-problem`: the FHIR
+    primitive's own constructor, the calendar's reason): `born_before=soon` for a `date` was bound
+    as text and compared with every date, locally and on a server; it is `invalid` now.
+  - The server side is fhir-server's (the fhir repository's CLAUDE.md): `serve-ig … --operation
+    '$sql-run' --operation '$sql-export'`.
+  - Not done, named: a server reads each table's resources whole for every call (no rows kept with
+    the store, no `patient` pushed into the store's index); `$sql-export` answers at once (no
+    `location` to poll); the agent workspace's `.sql` files are still its own SQL (`fhir.<Type>`
+    is no table there).

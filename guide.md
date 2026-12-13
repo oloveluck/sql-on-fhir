@@ -151,6 +151,18 @@ male,1,1990-03-01
 each resource table (one column for each path read) and the Library, whose SQL selects from them.
 (LANGUAGE.md, section 11, says all of it.)
 
+**On a FHIR server.** `--server` sends the query to a FHIR server as the standard's `$sql-run`: the
+Library inline (`subjectResource`), the views it reads as `context`, `--param` as `parameters`, and
+`--patient`, `--limit`, `--format`; the server's data is what it reads. A server generated from a
+guide serves the operation when asked:
+
+```
+raco fhir-server serve-ig guide/ --db clinic.db --port 8080 --operation '$sql-run' --operation '$sql-export'
+sql-on-fhir run by_sex.sql --server http://localhost:8080 --param born_before=1990-01-01 --format csv
+```
+
+A value its declared type refuses (`--param born_before=soon`) is the server's 400, in its words.
+
 ## Running it
 **Command line.** `sql-on-fhir` (or `raco sql-on-fhir`):
 ```
@@ -159,6 +171,8 @@ sql-on-fhir run patients.view.json bundle.json          # a ViewDefinition as JS
 sql-on-fhir compile by_sex.sql                          # a query as the resources it is, as FHIR JSON; nothing is run (-o dir/ writes <name>.library.json, <name>.view.json)
 sql-on-fhir run by_sex.sql data/ --param born_before=2000-01-01   # the query, over data
 sql-on-fhir run report.sql data/ --name women --with views/       # another statement of the file, by its name; tables also among the files of views/
+sql-on-fhir run by_sex.sql data/ --patient Patient/p1 --limit 10  # one patient's records feed the tables; at most 10 rows
+sql-on-fhir run by_sex.sql --server http://localhost:8080 --param born_before=2000-01-01   # $sql-run on a FHIR server, over its data
 sql-on-fhir compile patients.sof                        # a view's source text as its ViewDefinition
 sql-on-fhir decompile patients.view.json                # a ViewDefinition as source text; a query or SQL view (a Library) as SQL
 sql-on-fhir run meds.view.json r4/ --fhir-version 4.0.1 # read the data as R4 (or 5.0.0); R6 is the default

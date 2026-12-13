@@ -282,7 +282,7 @@
 ;; usages are these rows (`command-usages`).
 (define ways-to-run
   (rows 'run
-   '("raco sql-on-fhir run <query.sql | view.sof | resource.json | view.rkt> [<data dir | bundle.json | resource.json>] [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4] [--name <statement>] [--param <name>=<value>]… [--with <file | dir>]…"
+   '("raco sql-on-fhir run <query.sql | view.sof | resource.json | view.rkt> [<data dir | bundle.json | resource.json>] [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4] [--name <statement>] [--param <name>=<value>]… [--with <file | dir>]… [--patient <Patient/id>]… [--limit <n>] [--server <base url>]"
      own (cli.rkt cmd-run) ()
      "a view, a SQL query or a SQL view over data, the table on standard output; this is $sql-run")
    '("a query as SQL" own (cli.rkt script-statements) ()
@@ -293,6 +293,12 @@
      "a value for a parameter the query declares, read in that parameter's type; given once for each parameter")
    '("--with <file | dir>" own (cli.rkt held-with) ()
      "more definitions a query's tables are found among, by name: SQL, source text, ViewDefinitions and Libraries as JSON, a Bundle of them, or a directory of such files")
+   '("--patient <Patient/id>" own (cli.rkt run-inputs) ()
+     "$sql-run's `patient`: only the resources of that patient (given again for several) feed the views")
+   '("--limit <n>" own (cli.rkt run-inputs) ()
+     "$sql-run's `_limit`: at most n rows")
+   '("--server <base url>" own (cli.rkt run-on-server) ()
+     "run on a FHIR server instead of local data: the query (or view) is sent to <base url>/$sql-run as the operation's own inputs — the subject inline (subjectResource), the views and SQL views it reads as `context`, --param as `parameters`, --format, --patient, --limit — and the server's data is what it reads; the answer is printed as it streams, an OperationOutcome said as the error. A server generated from a guide serves it with `raco fhir-server serve-ig <guide> --operation '$sql-run'`")
    '("a view as source text" own (sof.rkt read-sof) ()
      "a .sof file: `SELECT … FROM Patient WHERE …`, the SQL dialect with FHIRPath of LANGUAGE.md, compiled to the ViewDefinition it states (the first, when it states several) and checked as one; the table `source` lists its parts")
    '("a view as FHIR JSON" yes (definition.rkt read-view) ()

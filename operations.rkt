@@ -43,6 +43,7 @@
          (only-in "definition.rkt" read-view)
          (only-in fhir/serialize/from-json from-json)
          (only-in fhir/result/result ok? ok-value)
+         (only-in fhir/primitives/primitives constructor-of calendar-problem)
          (only-in fhir/serialize/lenient node-drops)
          (only-in fhirpath/temporal-ops parse-fp-datetime moment-compare))
 ;; the query runner brings the database library: loaded when a Library is first run
@@ -352,7 +353,22 @@
     (define key (string->symbol (string-append "value" (string-upcase (substring type 0 1)) (substring type 1))))
     (unless (hash-has-key? p key)
       (operation-error (code:issue-type "invalid") "`parameters`: `~a` is declared ~a: give its value as ~a" name type key))
-    (values name (hash-ref p key))))
+    (define value (hash-ref p key))
+    (define problem (value-problem type value))
+    (when problem
+      (operation-error (code:issue-type "invalid") "`parameters`: `~a` is declared ~a, and ~s ~a" name type value problem))
+    (values name value)))
+
+;; value-problem : type-name value -> string | #f   why a value is none of its declared FHIR type
+;; (the type's own constructor decides: a date's pattern and calendar, an integer's range), #f
+;; when it is one or the type has no constructor here
+(define (value-problem type value)
+  (define make (constructor-of (string->symbol type)))
+  (cond
+    [(not (and make (or (string? value) (real? value) (boolean? value)))) #f]
+    [(ok? (make value)) #f]
+    [(and (string? value) (calendar-problem value)) => (lambda (why) (format "is no ~a: ~a" type why))]
+    [else (format "is no ~a" type)]))
 
 ;; typed-part : Column -> ((cons name cell) -> part | #f)   a query's cell as `_format=fhir` writes
 ;; it: by the SQL type its column declares (the IG's table), else by the value
@@ -764,6 +780,18 @@
                             (message-of (lambda () ($sql-run addresses-query #:parameters (hasheq 'resourceType "Parameters" 'parameter (list (hasheq 'name "town" 'valueString "x")))))))
         (check-regexp-match #rx"`city` is declared string: give its value as valueString"
                             (message-of (lambda () ($sql-run addresses-query #:parameters (hasheq 'resourceType "Parameters" 'parameter (list (hasheq 'name "city" 'valueInteger 3)))))))
+        ;; a value its declared type refuses: the type's own constructor decides, the calendar says why
+        (let ([born (artifact->library
+                     (artifact 'query "q" (hasheq) (list (param "born" "date" #f))
+                               (list (dep "p" "https://example.org/ViewDefinition/patient_view" #f))
+                               (list (content #f "SELECT id FROM p WHERE birth_date < :born"))))]
+              [given (lambda (v) (hasheq 'resourceType "Parameters" 'parameter (list (hasheq 'name "born" 'valueDate v))))])
+          (check-regexp-match #rx"`born` is declared date, and \"soon\" is no date$"
+                              (message-of (lambda () ($sql-run born #:parameters (given "soon")))))
+          (check-regexp-match #rx"is no date: February 1990 has 28 days"
+                              (message-of (lambda () ($sql-run born #:parameters (given "1990-02-30")))))
+          (check-equal? (code-of (lambda () ($sql-run born #:parameters (given "soon")))) "invalid")
+          (check-equal? (body ($sql-run born #:_format "csv" #:header #f #:parameters (given "1981"))) "p1\r\n"))
         ;; a dependency nothing resolves; SQL the database refuses
         (check-equal? (code-of (lambda () ($sql-run (artifact->library (artifact 'query "q" (hasheq) '() (list (dep "t" "http://nowhere/ViewDefinition/x" #f))
                                                                                  (list (content #f "SELECT * FROM t")))))))

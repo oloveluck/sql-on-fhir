@@ -607,6 +607,8 @@ The command you will use is @tt{run}. The others are for people working on the p
 @tabular[#:style 'boxed #:sep @hspace[2]
 (list (list @tt{raco sql-on-fhir run view.sof data/ [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]} @elem{a view (source text, JSON, or a @hash-lang[] @tt{sql-on-fhir} module of any extension) over a directory, Bundle or resource})
       (list @tt{raco sql-on-fhir run report.sql data/ [--param name=value] [--name statement] [--with file-or-folder]} @elem{a query in SQL (@secref["queries"]): with a value for each parameter; another statement by its name; more tables, from files and folders})
+      (list @tt{raco sql-on-fhir run report.sql data/ [--patient Patient/id] [--limit n]} @elem{only that patient's records feed the tables (given again for several); at most @tt{n} rows})
+      (list @tt{raco sql-on-fhir run report.sql --server url [--param name=value]} @elem{the query run by a FHIR server over its data (@secref["operation"])})
       (list @tt{raco sql-on-fhir compile report.sql [-o dir] [--with file-or-folder]} @elem{a query as the standard's resources (its SQLQuery, and a view for each record table), run against nothing; @tt{view.sof} likewise gives its views (@secref["text"])})
       (list @tt{raco sql-on-fhir decompile view.json} "a view as text; a SQL query or SQL view given as JSON, as SQL")
       (list @tt{raco sql-on-fhir features [<table>] [--json]} @elem{everything the package does, as a list (@secref["features"])})
@@ -860,6 +862,33 @@ To offer both over HTTP, fhir-server serves any operation value:
 
 A @tt{POST} of a @tt{Parameters} resource to @tt{/$sql-run}, holding the view as
 @tt{subjectResource} and @tt{_format} @tt{csv}, is then answered with the CSV.
+
+A server generated from a guide (fhir-server's @tt{raco fhir-server serve-ig}) serves the two
+operations over its own store when it is asked to, and says so in its @tt{/metadata}:
+
+@verbatim{
+raco fhir-server serve-ig guide/ --db clinic.db --port 8080 --operation '$sql-run' --operation '$sql-export'
+}
+
+@tt{run} with @tt{--server} sends a view or a query to such a server, or to any that offers
+@tt{$sql-run}, as the operation's own inputs: the view or the query inline
+(@tt{subjectResource}), every view and SQL view it reads as @tt{context}, @tt{--param} as
+@tt{parameters}, and @tt{--format}, @tt{--patient} and @tt{--limit}. The server reads its own data,
+so no data is given on the command line. The rows are printed as the server sends them:
+
+@verbatim{
+$ raco sql-on-fhir run by_sex.sql --server http://localhost:8080 --param born_before=1989-01-01 --format csv
+sex,n
+female,1
+male,1
+}
+
+What the server refuses is said in its own words, and the command exits 1:
+
+@verbatim{
+$ raco sql-on-fhir run by_sex.sql --server http://localhost:8080 --param born_before=soon
+sql-on-fhir: http://localhost:8080 answered 400: `parameters`: `born_before` is declared date, and "soon" is no date
+}
 
 @section{For an AI agent, and in an editor}
 

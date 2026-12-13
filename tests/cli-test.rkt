@@ -6,7 +6,7 @@
 ;;; the rows on stdout, the problems on stderr — each the message alone, never Racket's `context...`
 ;;; lines or an internal contract violation — and the exit status.
 
-(require rackunit racket/file racket/string racket/system compiler/find-exe json)
+(require rackunit racket/file racket/string racket/system compiler/find-exe json racket/tcp racket/port)
 
 (define dir (make-temporary-file "sql-on-fhir-cli-~a" 'directory))
 ;; write! : name line … -> name   a file of the temporary directory
@@ -348,5 +348,71 @@
   ;; views and SQL are written apart
   (check-equal? (command "decompile" "out/hba1c_by_sex.library.json" "out/hba1c_by_sex_p.view.json")
                 (list 1 "" "sql-on-fhir: views are written as source text (.sof) and SQL queries as SQL (.sql): decompile them apart\n")))
+
+(test-case "--server: the query sent as $sql-run's own inputs; the server's answer printed; a refusal said"
+  ;; a stand-in for a FHIR server: it keeps what it was sent and answers CSV, or an OperationOutcome
+  ;; when the query's parameter says `refuse`
+  (define listener (tcp-listen 0 4 #t "127.0.0.1"))
+  (define-values (_a port _b _c) (tcp-addresses listener #t))
+  (define posted '())
+  (define server
+    (thread
+     (lambda ()
+       (let loop ()
+         (define-values (in out) (tcp-accept listener))
+         (define line (read-line in 'return-linefeed))
+         (define headers (let h ([acc '()]) (define l (read-line in 'return-linefeed)) (if (or (eof-object? l) (string=? l "")) acc (h (cons l acc)))))
+         (define len (for/or ([h headers]) (let ([m (regexp-match #rx"^(?i:content-length): *([0-9]+)" h)]) (and m (string->number (cadr m))))))
+         (define body (string->jsexpr (read-string len in)))
+         (set! posted (cons (cons line body) posted))
+         (define refuse? (regexp-match? #rx"refuse" (jsexpr->string body)))
+         (define-values (code type text)
+           (if refuse?
+               (values 400 "application/fhir+json"
+                       (jsexpr->string (hasheq 'resourceType "OperationOutcome"
+                                               'issue (list (hasheq 'severity "error" 'code "invalid" 'diagnostics "`since` is no date")))))
+               (values 200 "text/csv" "sex,n\r\nfemale,2\r\n")))
+         (fprintf out "HTTP/1.1 ~a X\r\nContent-Type: ~a\r\nContent-Length: ~a\r\nConnection: close\r\n\r\n~a"
+                  code type (bytes-length (string->bytes/utf-8 text)) text)
+         (close-output-port out) (close-input-port in)
+         (loop)))))
+  (define base (format "http://127.0.0.1:~a/fhir" port))
+  (write! "served.sql"
+          "-- @name: by_sex"
+          "-- @param: since date"
+          "SELECT p.gender AS sex, count(*) AS n FROM fhir.Patient p"
+          "WHERE p.birthDate >= :since GROUP BY p.gender")
+  (check-equal? (run "served.sql" "--server" base "--param" "since=1970-01-01" "--format" "csv"
+                     "--patient" "Patient/p1" "--limit" "5")
+                (list 0 "sex,n\r\nfemale,2\r\n" ""))
+  (define sent (car posted))
+  (check-equal? (car sent) "POST /fhir/$sql-run HTTP/1.1")
+  (define by-name (for/fold ([h (hash)]) ([p (in-list (hash-ref (cdr sent) 'parameter))])
+                    (hash-update h (hash-ref p 'name) (lambda (l) (append l (list p))) '())))
+  ;; the subject inline, the view it derived as context, each input as the definition names it
+  (check-equal? (hash-ref (hash-ref (car (hash-ref by-name "subjectResource")) 'resource) 'name) "by_sex")
+  (check-equal? (map (lambda (p) (hash-ref (hash-ref p 'resource) 'resourceType)) (hash-ref by-name "context")) '("ViewDefinition"))
+  (check-equal? (hash-ref (hash-ref (car (hash-ref by-name "parameters")) 'resource) 'parameter)
+                (list (hasheq 'name "since" 'valueDate "1970-01-01")))
+  (check-equal? (hash-ref (car (hash-ref by-name "_format")) 'valueCode) "csv")
+  (check-equal? (hash-ref (car (hash-ref by-name "patient")) 'valueReference) (hasheq 'reference "Patient/p1"))
+  (check-equal? (hash-ref (car (hash-ref by-name "_limit")) 'valueInteger) 5)
+  ;; the server's refusal, in its own words
+  (define refused (run "served.sql" "--server" base "--param" "since=refuse"))
+  (check-equal? (car refused) 1)
+  (check-regexp-match (regexp (string-append "^sql-on-fhir: " (regexp-quote base) " answered 400: `since` is no date\n$")) (caddr refused))
+  ;; the run is the server's: no data is read here
+  (check-equal? (car (run "served.sql" "patients" "--server" base)) 2)
+  (kill-thread server)
+  (tcp-close listener))
+
+(test-case "--patient and --limit over local data"
+  (write! "patients/p2.json" "{\"resourceType\":\"Patient\",\"id\":\"p2\",\"gender\":\"male\"}")
+  (write! "ids.sql" "SELECT p.getResourceKey() AS id FROM fhir.Patient p ORDER BY 1")
+  (check-equal? (run "ids.sql" "patients" "--format" "csv") (list 0 "id\r\np1\r\np2\r\n" ""))
+  (check-equal? (run "ids.sql" "patients" "--format" "csv" "--patient" "Patient/p2") (list 0 "id\r\np2\r\n" ""))
+  (check-equal? (run "ids.sql" "patients" "--format" "csv" "--limit" "1") (list 0 "id\r\np1\r\n" ""))
+  (check-equal? (car (run "ids.sql" "patients" "--limit" "many")) 2)
+  (delete-file (build-path dir "patients/p2.json")))
 
 (delete-directory/files dir)

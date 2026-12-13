@@ -42,6 +42,15 @@ and worked example, and the common problems (that guide is what fhir-mcp serves 
    ```
    raco sql-on-fhir run hba1c.sql data/ --format csv --param code=4548-4
    ```
+   On a FHIR server instead of local data, the same file is sent as the standard's `$sql-run`
+   (the Library inline, its views as `context`, the parameters); a server generated from a
+   guide serves it when started with `--operation '$sql-run'`:
+   ```
+   raco fhir-server serve-ig guide/ --db clinic.db --port 8080 --operation '$sql-run'
+   raco sql-on-fhir run hba1c.sql --server http://localhost:8080 --format csv --param code=4548-4
+   ```
+   `--patient Patient/<id>` (again for several) and `--limit <n>` are the operation's `patient`
+   and `_limit`, here or on a server.
    ```
    sex,tests,mean
    female,2,8.25

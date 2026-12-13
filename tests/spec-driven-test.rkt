@@ -30,4 +30,5 @@
   (held "compile.rkt" (list value-prefix))
   (held "script.rkt" (list))
   (held "decompile.rkt" '())
-  (held "operations.rkt" (list value-prefix)))
+  (held "operations.rkt" (list value-prefix))
+  (held "cli.rkt" '()))

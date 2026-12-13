@@ -31,8 +31,10 @@
 ;;;   raco sql-on-fhir fetch [--version V] [--tests-commit SHA]
 ;;;       pull the IG package from the FHIR package registry and the test suite from GitHub
 
-(require racket/list racket/file racket/port racket/string racket/path racket/runtime-path (for-syntax racket/base) json net/url net/base64
+(require racket/list racket/file racket/port racket/string racket/path racket/runtime-path (for-syntax racket/base) json net/url net/base64 net/http-client
          fhir/subcommands fhir/operation fhir/data-source
+         (only-in "guide/codes.rkt" code:OutputFormatCodes code:operation-parameter-use)
+         (only-in sql-on-fhir/model/operations sql-run-definition)
          (only-in "features.rkt" command-usages features features-of tables table-area features->text features->jsexpr)
          (only-in fhir/serialize/to-json node->jsexpr)
          (only-in fhir/model/registry pin-registered-types!)
@@ -283,6 +285,86 @@
                                (regexp-match? (regexp (string-append "`" (regexp-quote (caddr m)) "[.`]")) n)))))
     (cons n n)))
 
+;; run-inputs : args [Parameters|#f] -> (listof (cons keyword value))   the inputs of $sql-run the
+;; command line gives beside the subject: _format, the query's parameters, patient (each
+;; --patient), _limit
+(define (run-inputs args [parameters #f])
+  (define limit (opt args "--limit" #f))
+  (when (and limit (not (exact-positive-integer? (string->number limit))))
+    (usage-error "sql-on-fhir" usages "run" (format "--limit takes a number of rows (got ~a)" limit)))
+  (define patients (all-values args "--patient"))
+  (append (list (cons '#:_format (opt args "--format" (code:OutputFormatCodes "ndjson"))))
+          (if parameters (list (cons '#:parameters parameters)) '())
+          (if (pair? patients) (list (cons '#:patient (for/list ([p (in-list patients)]) (hasheq 'reference p)))) '())
+          (if limit (list (cons '#:_limit (string->number limit))) '())))
+
+;; run-here : operation subject inputs -> result   $sql-run applied in this process
+(define (run-here $sql-run subject inputs)
+  (define sorted (sort inputs keyword<? #:key car))
+  (keyword-apply $sql-run (map car sorted) (map cdr sorted) (list subject)))
+
+;; input : string -> string   one of $sql-run's inputs by its name, as the guide's generated
+;; OperationDefinition names it (a name it does not declare fails when this module is loaded)
+(define run-input-names
+  (for/list ([p (in-list (hash-ref sql-run-definition 'parameter))] #:when (equal? (hash-ref p 'use #f) (code:operation-parameter-use "in")))
+    (hash-ref p 'name)))
+(define (input name)
+  (unless (member name run-input-names) (error 'sql-on-fhir "$sql-run has no input ~a (it has ~a)" name run-input-names))
+  name)
+(define in:subject (input "subjectResource"))
+(define in:context (input "context"))
+(define in:format (input "_format"))
+(define in:parameters (input "parameters"))
+(define in:patient (input "patient"))
+(define in:limit (input "_limit"))
+
+;; run-on-server : base-url subject (listof resource) inputs -> bytes
+;; $sql-run asked of a FHIR server, as the operation defines its inputs: the subject inline
+;; (subjectResource), every other definition the file and --with state that has a url as `context`
+;; (the server resolves the subject's dependencies among them), and the inputs above. The answer is
+;; the rows as the server streams them; a refusal is its OperationOutcome's words.
+(define (run-on-server base subject held inputs)
+  (define (value-of k v)
+    (case k
+      [(#:_format) (list (hasheq 'name in:format 'valueCode v))]
+      [(#:parameters) (list (hasheq 'name in:parameters 'resource v))]
+      [(#:patient) (for/list ([r (in-list v)]) (hasheq 'name in:patient 'valueReference r))]
+      [(#:_limit) (list (hasheq 'name in:limit 'valueInteger v))]))
+  (define body
+    (hasheq 'resourceType "Parameters"
+            'parameter (append (list (hasheq 'name in:subject 'resource subject))
+                               (for/list ([r (in-list held)] #:unless (eq? r subject) #:when (string? (hash-ref r 'url #f)))
+                                 (hasheq 'name in:context 'resource r))
+                               (append* (for/list ([i (in-list inputs)]) (value-of (car i) (cdr i)))))))
+  (define u (string->url (string-append (regexp-replace #rx"/*$" base "") "/$sql-run")))
+  (unless (member (url-scheme u) '("http" "https")) (fail "--server takes a FHIR server's base url, http or https (got ~a)" base))
+  (define-values (status headers in)
+    (with-handlers ([exn:fail:network? (lambda (e) (fail "cannot reach ~a: ~a" base (exn-message e)))])
+      (http-sendrecv (url-host u) (url->path-string u)
+                     #:port (or (url-port u) (if (equal? (url-scheme u) "https") 443 80))
+                     #:ssl? (equal? (url-scheme u) "https")
+                     #:method "POST"
+                     #:headers '("Content-Type: application/fhir+json" "Accept: */*")
+                     #:data (jsexpr->bytes body))))
+  (define answer (port->bytes in))
+  (define code (let ([m (regexp-match #rx#"^[^ ]+ ([0-9]+)" status)]) (if m (string->number (bytes->string/utf-8 (cadr m))) 0)))
+  (unless (<= 200 code 299)
+    (define said (with-handlers ([exn:fail? (lambda (_) #f)]) (bytes->jsexpr answer)))
+    (fail "~a answered ~a~a" base code
+          (if (and (hash? said) (list? (hash-ref said 'issue #f)))
+              (string-append ": " (string-join (for/list ([i (in-list (hash-ref said 'issue))])
+                                                 (format "~a" (or (hash-ref i 'diagnostics #f)
+                                                                  (let ([d (hash-ref i 'details #f)]) (and (hash? d) (hash-ref d 'text #f)))
+                                                                  (hash-ref i 'code "?"))))
+                                               "; "))
+              "")))
+  answer)
+
+;; url->path-string : url -> string   the path and query of a url as an HTTP request names them
+(define (url->path-string u)
+  (define path (string-join (for/list ([p (in-list (url-path u))]) (path/param-path p)) "/"))
+  (string-append "/" path))
+
 (define (cmd-run args)
   (define ps (positional args))
   (when (null? ps) (usage-error "sql-on-fhir" usages "run"))
@@ -295,9 +377,17 @@
   (define $sql-run (dynamic-require operations-module '$sql-run))
   (define held-artifacts (dynamic-require operations-module 'current-held-artifacts))
   (define with (held-with args))
+  ;; --server: the run is the server's, over its data; no data is read here
+  (define server (opt args "--server" #f))
+  (when (and server (pair? (cdr ps)))
+    (usage-error "sql-on-fhir" usages "run" (format "--server runs over the server's data: give no data here (got ~a)" (cadr ps))))
   (define-values (view statement stated) (subject-of (car ps) args (tables-of with)))
   (define held (append stated with))
   (define (show result)
+    (cond
+      [(bytes? result) (void (write-bytes result))]           ; a server's stream, as it came
+      [else (show-resource result)]))
+  (define (show-resource result)
     (if (equal? (hash-ref result 'resourceType) "Binary")
         (void (write-bytes (base64-decode (string->bytes/utf-8 (hash-ref result 'data)))))
         (displayln (jsexpr->string result))))
@@ -316,7 +406,7 @@
            '()))
      (define (warn! ws) (for ([w (in-list ws)]) (eprintf "sql-on-fhir: warning: ~a\n" (cdr w))))
      (define result
-       (parameterize ([current-data-source (read-data (and (pair? (cdr ps)) (cadr ps)))]
+       (parameterize ([current-data-source (if server empty-data-source (read-data (and (pair? (cdr ps)) (cadr ps))))]
                       [held-artifacts held])
          (with-handlers ([exn:fail:operation?
                           (lambda (e)
@@ -326,9 +416,9 @@
                             (when (null? foreseen) (fail "~a" (exn-message e)))
                             (for ([w (in-list foreseen)]) (eprintf "sql-on-fhir: ~a\n" (cdr w)))
                             (exit 1))])
-           (if parameters
-               ($sql-run view #:_format (opt args "--format" "ndjson") #:parameters parameters)
-               ($sql-run view #:_format (opt args "--format" "ndjson"))))))
+           (if server
+               (run-on-server server view held (run-inputs args parameters))
+               (run-here $sql-run view (run-inputs args parameters))))))
      (warn! warnings)
      ;; a parameter the query declares and the command line does not give is NULL in the SQL
      (for ([p (in-list ((dynamic-require operations-module 'parameters-not-given) view (map car (params-named args))))])
@@ -346,7 +436,7 @@
                               paths))
      (define (warn! ws) (for ([w (in-list ws)]) (eprintf "sql-on-fhir: warning: ~a\n" (cdr w))))
      (define-values (result unread)
-       (parameterize ([current-data-source (read-data (and (pair? (cdr ps)) (cadr ps)))])
+       (parameterize ([current-data-source (if server empty-data-source (read-data (and (pair? (cdr ps)) (cadr ps))))])
          (with-unread view (cadr version)
            (lambda ()
              (with-handlers ([exn:fail:operation?
@@ -358,7 +448,9 @@
                                 (when (null? foreseen) (fail "~a" (exn-message e)))
                                 (for ([w (in-list foreseen)]) (eprintf "sql-on-fhir: ~a\n" (cdr w)))
                                 (exit 1))])
-               ($sql-run view #:_format (opt args "--format" "ndjson")))))))
+               (if server
+                   (run-on-server server view held (run-inputs args))
+                   (run-here $sql-run view (run-inputs args))))))))
      (warn! (append warnings (unread-warnings unread paths view)))
      (show result)]))
 
