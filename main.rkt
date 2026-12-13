@@ -25,7 +25,7 @@
 ;;;   (define view-rows (dynamic-require 'sql-on-fhir 'view-rows))
 
 (require "features.rkt" "view.rkt" "definition.rkt" "operations.rkt" "unread.rkt"
-         "compile.rkt" "decompile.rkt" "sof.rkt")
+         "compile.rkt" "decompile.rkt" "sof.rkt" "library.rkt" "annotations.rkt")
 
 (provide
  ;; the IG's operations, and a view's rows
@@ -35,9 +35,14 @@
  ;; what the lenient read of the data left out of what a view read
  current-read-log make-read-log read-log? read-log-count read-log-reads
  view-chains unread-notes
- ;; the source text (LANGUAGE.md): to ViewDefinitions, checked, and back
- sof->views compile-sof (struct-out compiled) read-sof source-text?
- view->sof views->sof (struct-out exn:fail:unwritable)
+ ;; the source text (LANGUAGE.md): to the resources it states, checked, and back
+ sof->resources sof->views compile-sof (struct-out compiled) compiled-resource default-canonical read-sof source-text?
+ view->sof views->sof library->sof resource->sof resources->sof (struct-out exn:fail:unwritable)
+ ;; the IG's Libraries of SQL as data; the IG's annotated .sql files; what a caller holds for a query's tables
+ sql-library? library-kind library->artifact artifact->library
+ (struct-out artifact) (struct-out param) (struct-out dep) (struct-out content) (struct-out exn:fail:artifact)
+ annotated-sql->artifact artifact->annotated-sql
+ current-held-artifacts
  ;; a view held to its definition
  read-view definition-url
  ;; the engine

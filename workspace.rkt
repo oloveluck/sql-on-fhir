@@ -7,6 +7,12 @@
 ;;; against the model generated from the IG; a run is its rows over the data source; an explanation,
 ;;; what one resource contributes: the rows it alone produces, and whether each `where` holds for it.
 ;;; A Row is {column: value …} in the view's column order.
+;;;
+;;; Source text may also state SQL queries and SQL views (`CREATE QUERY`, `CREATE SQL VIEW`): each
+;;; is an artifact too, a Library (`<workspace canonical>/Library/<name>`), and so is the
+;;; ViewDefinition derived for a resource type a query reads as a table. A query's tables are found
+;;; by name among the statements of its file, then among every view and SQL view the workspace's
+;;; files state (the registry); running a file that states a query runs the query.
 
 (require racket/contract racket/list racket/string racket/runtime-path racket/file json
          fhir/lang/workspace
@@ -17,7 +23,10 @@
          (only-in "definition.rkt" read-view)
          (only-in "sof.rkt" read-sof source-text?)
          (only-in "compile.rkt" compiled-view compiled-loc)
-         (only-in "operations.rkt" view-rows current-read-log make-read-log read-log-count read-log-reads)
+         (only-in "library.rkt" sql-library? library-kind)
+         (only-in fhir/registry registered-resources)
+         (only-in "operations.rkt" view-rows query-rows text-parameters current-held-artifacts
+                  current-read-log make-read-log read-log-count read-log-reads)
          (only-in "unread.rkt" unread-notes)
          (only-in fhirpath/parser/parse parse-fhirpath)
          (only-in fhirpath/analyze analyze)
@@ -50,15 +59,34 @@
 (define (fail path msg [at (loc (and path (path-string path)) #f #f #f #f)])
   (raise (exn:fail:diagnostic msg (current-continuation-marks) (diagnostic 'sql-on-fhir 'compile 'error msg at))))
 
-;; views : workspace path|#f text -> (listof (cons ViewDefinition-jsexpr loc|#f))   every view a text
-;; states, with where its statement begins: source text (LANGUAGE.md) any number, each checked as it
-;; is compiled, its problems at their lines and columns; JSON one, with no place
-(define (views ws path text)
+;; base : workspace -> url   where the workspace's resources are said to be
+(define (base ws) (ws-config-canonical (workspace-config ws)))
+;; table-of : resource -> (cons name canonical) | #f   a resource a query may read as a table: a
+;; view or a SQL view with a name and a url
+(define (table-of r)
+  (define name (hash-ref r 'name #f))
+  (define url (hash-ref r 'url #f))
+  (and (string? name) (string? url)
+       (or (equal? (hash-ref r 'resourceType #f) "ViewDefinition") (eq? (library-kind r) 'view))
+       (cons name url)))
+;; registered-tables : -> (hash name canonical)   the tables the process has registered: what the
+;; workspace's other files state
+(define (registered-tables)
+  (for*/hash ([type (in-list '("ViewDefinition" "Library"))] [r (in-list (registered-resources type))]
+              [t (in-value (table-of r))] #:when t)
+    (values (car t) (cdr t))))
+
+;; views : workspace path|#f text [tables] -> (listof (cons resource loc|#f))   every resource a text
+;; states, with where its statement begins: source text (LANGUAGE.md) any number — views, queries,
+;; SQL views and the views derived for a query's resources —, each checked as it is compiled, its
+;; problems at their lines and columns; JSON one, with no place. A named resource that states no
+;; url is at <workspace canonical>/<Type>/<name>. `tables` are the tables known besides the text's own.
+(define (views ws path text [tables (registered-tables)])
   (cond [(source-text? text)
-         (for/list ([c (in-list (read-sof text (and path (path-string path))))])
+         (for/list ([c (in-list (read-sof text (and path (path-string path)) #:canonical (base ws) #:tables tables))])
            (define v (compiled-view c))
            (cons (if (and path (not (hash-has-key? v 'url)) (hash-ref v 'name #f))
-                     (hash-set v 'url (string-append (regexp-replace #rx"[^/]*$" (file-canonical ws "ViewDefinition" path) "") (hash-ref v 'name)))
+                     (hash-set v 'url (format "~a/~a/~a" (base ws) (hash-ref v 'resourceType) (hash-ref v 'name)))
                      v)
                  (compiled-loc c)))]
         [else (list (cons (json-view ws path text) #f))]))
@@ -67,10 +95,23 @@
 ;; of source text, the first view it states
 (define (view ws path text)
   (if (source-text? text)
-      (let ([all (views ws path text)])
+      (let ([all (filter (lambda (v) (not (sql-library? (car v)))) (views ws path text))])
         (when (null? all) (fail path "the text states no view: SELECT <columns> FROM <Resource>"))
         (car (car all)))
       (json-view ws path text)))
+;; subject : workspace path|#f text options -> (values resource (listof resource))
+;; what a text gives `run`: the statement named (options' `entry`), else its first query, else its
+;; first SQL view, else its first view; and every resource the text states (a query's tables)
+(define (subject ws path text opts)
+  (define all (map car (if (source-text? text) (views ws path text) (list (cons (json-view ws path text) #f)))))
+  (when (null? all) (fail path "the text states nothing to run: SELECT <columns> FROM <Resource>, or CREATE QUERY <name> AS <sql>"))
+  (define named (hash-ref opts 'entry #f))
+  (define (kind? k) (lambda (r) (eq? (library-kind r) k)))
+  (values (cond [named (or (findf (lambda (r) (equal? (hash-ref r 'name #f) named)) all)
+                           (fail path (format "the text states nothing named ~a (it states ~a)" named
+                                              (string-join (filter string? (map (lambda (r) (hash-ref r 'name #f)) all)) ", "))))]
+                [else (or (findf (kind? 'query) all) (findf (kind? 'view) all) (car all))])
+          all))
 (define (json-view ws path text)
   (define js (with-handlers ([exn:fail? (lambda (e) (fail path (format "not JSON: ~a" (exn-message e))))]) (string->jsexpr text)))
   (unless (and (hash? js) (member (hash-ref js 'resourceType "ViewDefinition") '("ViewDefinition")))
@@ -92,21 +133,30 @@
   (string-join (for/list ([i (in-list (hash-ref oo 'issue '()))]) (or (hash-ref i 'diagnostics #f) (hash-ref i 'code ""))) "; "))
 
 (define (artifacts ws files)
+  ;; a query of one file may read a view of another: the tables of every file, found first (a file
+  ;; that does not compile gives none here, and its problems below)
+  (define tables
+    (for*/hash ([f (in-list files)]
+                [v+at (in-list (with-handlers ([exn:fail? (lambda (_) '())]) (views ws (car f) (cdr f) (hash))))]
+                [t (in-value (table-of (car v+at)))] #:when t)
+      (values (car t) (cdr t))))
   (for/fold ([rs '()] [ds '()] #:result (values (reverse rs) ds)) ([f (in-list files)])
     (with-handlers ([exn:fail:diagnostic? (lambda (e) (values rs (append ds (list (exn:fail:diagnostic-diagnostic e)))))])
-      (define all (views ws (car f) (cdr f)))
+      (define all (views ws (car f) (cdr f) tables))
       (define stem (regexp-replace* #rx"[^A-Za-z0-9.-]" (file-stem (car f)) "-"))
       (for/fold ([rs rs] [ds ds]) ([v+at (in-list all)] [i (in-naturals 1)])
         (define v (car v+at))
-        ;; a view without an id is named by its file; of several in one file, by its own name
+        ;; a resource without an id is named by its file; of several in one file, by its own name
         (define id (cond [(= (length all) 1) stem]
                          [else (regexp-replace* #rx"[^A-Za-z0-9.-]" (or (hash-ref v 'name #f) (format "~a-~a" stem i)) "-")]))
         (values (cons (if (hash-has-key? v 'id) v (hash-set v 'id id)) rs)
-                (append ds
-                        (filter values (list (let ([d (status-problem (car f) (cdr f) v)])
-                                               (if (and d (cdr v+at)) (struct-copy diagnostic d [loc (cdr v+at)]) d))
-                                             (version-problem (car f) (cdr f) v (version-name ws))))
-                        (path-problems (car f) (cdr f) v)))))))
+                (if (sql-library? v)
+                    ds
+                    (append ds
+                            (filter values (list (let ([d (status-problem (car f) (cdr f) v)])
+                                                   (if (and d (cdr v+at)) (struct-copy diagnostic d [loc (cdr v+at)]) d))
+                                                 (version-problem (car f) (cdr f) v (version-name ws))))
+                            (path-problems (car f) (cdr f) v))))))))
 
 ;; status-problem : path text ViewDefinition -> diagnostic | #f
 ;; The definition requires `status` (1..1) and a view without one still runs — the shared suite's own
@@ -198,7 +248,23 @@
 (define (ordered row cols) (for/hasheq ([c (in-list cols)]) (values (string->symbol c) (hash-ref row (string->symbol c) 'null))))
 
 (define (run ws path text opts)
-  (define v (view ws path text))
+  (define-values (v stated) (subject ws path text opts))
+  (if (sql-library? v) (run-query ws path v stated opts) (run-view ws path text v)))
+
+;; run-query : workspace path Library (listof resource) options -> run-result   a query's rows; its
+;; tables are the text's own statements, then what the workspace states and the data holds
+(define (run-query ws path library stated opts)
+  (define given (for/list ([(k x) (in-hash (hash-ref opts 'parameters (hash)))]) (cons (format "~a" k) (format "~a" x))))
+  (define-values (cols rows)
+    (parameterize ([current-held-artifacts (append stated (current-held-artifacts))])
+      (with-handlers ([exn:fail:operation? (lambda (e) (fail path (outcome-text (exn:fail:operation-outcome e))))]
+                      [exn:fail:user? (lambda (e) (fail path (exn-message e)))])
+        (query-rows library (text-parameters library given)))))
+  (define names (map symbol->string cols))
+  (run-result "rows" names (map (lambda (r) (ordered r names)) rows)
+              (hasheq 'rows (length rows) 'query (or (hash-ref library 'name #f) ""))))
+
+(define (run-view ws path text v)
   ;; a path to an element the type lacks is refused at its place in the text, before the data is
   ;; read: run all the same, it failed on the first resource with the engine's own words ("no
   ;; element Patient.gendr", no line), and over no data it answered an empty table
@@ -338,4 +404,49 @@
       (check-equal? (list (diagnostic-message d) (loc-line (diagnostic-loc d)) (loc-column (diagnostic-loc d)))
                     '("no element Patient.gendr (did you mean `gender`?)" 1 12))
       (check-equal? (run-result-rows (run ws #f "SELECT id, gender FROM Patient" (hasheq)))
-                    (for/list ([r (in-list resources)]) (hasheq 'id "a" 'gender "female"))))))
+                    (for/list ([r (in-list resources)]) (hasheq 'id "a" 'gender "female")))))
+
+  ;; ---- queries and SQL views ----
+  (define people
+    (list (hasheq 'resourceType "Patient" 'id "a" 'gender "female" 'birthDate "1980-05-01")
+          (hasheq 'resourceType "Patient" 'id "b" 'gender "male" 'birthDate "1975-01-01")
+          (hasheq 'resourceType "Patient" 'id "c" 'gender "female" 'birthDate "1999-09-09")
+          (hasheq 'resourceType "Observation" 'id "o1" 'status "final" 'code (hasheq 'text "x") 'subject (hasheq 'reference "Patient/c")
+                  'valueQuantity (hasheq 'value 9.5))))
+  (define report
+    (string-append "CREATE VIEW patients WITH (status = 'active') AS SELECT getResourceKey() AS id, gender, birthDate AS born FROM Patient;\n"
+                   "CREATE SQL VIEW women AS SELECT id, born FROM patients WHERE gender = 'female';\n"
+                   "CREATE QUERY born_since (since date) AS\nSELECT w.id, o.value.ofType(Quantity).value AS value\nFROM women w LEFT JOIN fhir.Observation o ON o.subject.getReferenceKey(Patient) = w.id\nWHERE w.born >= :since ORDER BY w.id"))
+  ;; every statement is an artifact, and so is the view derived for the resources a query reads;
+  ;; each is somewhere under the workspace's canonical
+  (let-values ([(rs ds) (artifacts ws (list (cons "/tmp/report.sof" report)))])
+    (check-equal? ds '())
+    (check-equal? (map (lambda (r) (hash-ref r 'url)) rs)
+                  '("http://example.org/workspace/ViewDefinition/patients" "http://example.org/workspace/Library/women"
+                    "http://example.org/workspace/ViewDefinition/born_since_o" "http://example.org/workspace/Library/born_since"))
+    (check-equal? (map (lambda (r) (hash-ref r 'id)) rs) '("patients" "women" "born-since-o" "born-since")))
+  (parameterize ([current-data-source (resources->data-source people)])
+    ;; running the file runs its query, over the tables the file states; a parameter is read in its type
+    (define r (run ws "/tmp/report.sof" report (hasheq 'parameters (hash "since" "1979-01-01"))))
+    (check-equal? (run-result-columns r) '("id" "value"))
+    (check-equal? (run-result-rows r) (list (hasheq 'id "a" 'value 'null) (hasheq 'id "c" 'value 9.5)))
+    (check-equal? (hash-ref (run-result-summary r) 'query) "born_since")
+    ;; another statement by its name
+    (check-equal? (run-result-rows (run ws "/tmp/report.sof" report (hasheq 'entry "women")))
+                  (list (hasheq 'id "a" 'born "1980-05-01") (hasheq 'id "c" 'born "1999-09-09")))
+    (check-equal? (length (run-result-rows (run ws "/tmp/report.sof" report (hasheq 'entry "patients")))) 3)
+    ;; an ad-hoc query, no file: resources as tables
+    (check-equal? (run-result-rows (run ws #f "CREATE QUERY AS SELECT p.gender AS sex, count(*) AS n FROM fhir.Patient p GROUP BY p.gender ORDER BY sex" (hasheq)))
+                  (list (hasheq 'sex "female" 'n 2) (hasheq 'sex "male" 'n 1)))
+    ;; what is wrong with a run is the file's problem
+    (check-regexp-match #rx"declares no parameter `sinse`"
+                        (with-handlers ([exn:fail:diagnostic? exn-message]) (run ws "/tmp/report.sof" report (hasheq 'parameters (hash "sinse" "1979-01-01")))))
+    (check-regexp-match #rx"states nothing named nobody"
+                        (with-handlers ([exn:fail:diagnostic? exn-message]) (run ws "/tmp/report.sof" report (hasheq 'entry "nobody")))))
+  ;; a query of one file reads a view of another: found by its name among the files' tables
+  (let-values ([(rs ds) (artifacts ws (list (cons "/tmp/q.sof" "CREATE QUERY girls AS SELECT id FROM patients WHERE gender = 'female'")
+                                            (cons "/tmp/views.sof" "CREATE VIEW patients WITH (status = 'active') AS SELECT id, gender FROM Patient")))])
+    (check-equal? ds '())
+    (check-equal? (hash-ref (car rs) 'relatedArtifact)
+                  (list (hasheq 'type "depends-on" 'label "patients" 'resource "http://example.org/workspace/ViewDefinition/patients")))))
+

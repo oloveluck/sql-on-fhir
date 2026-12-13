@@ -36,6 +36,8 @@
 (require racket/contract racket/list racket/string racket/match racket/lazy-require json net/base64
          fhir/operation fhir/data-source
          "library.rkt"
+         (only-in fhir/registry registered-resource)
+         (only-in "guide/codes.rkt" code:issue-type code:OutputFormatCodes code:ExportOutputFormatCodes code:ExportStatusCodes)
          (only-in sql-on-fhir/model/operations sql-run-definition sql-export-definition)
          (only-in "view.rkt" eval-view view-columns exn:fail:view?)
          (only-in "definition.rkt" read-view)
@@ -65,6 +67,14 @@
   ;; ViewDefinitions and Libraries the caller holds beside the data source's (a file's own
   ;; statements): a dependency and a subject named by canonical are looked for here first
   [current-held-artifacts (parameter/c (listof hash?))]
+  ;; query-rows : SQLQuery | SQLView [Parameters] -> (values columns rows)   a Library of SQL run
+  ;; over the tables it names (held, registered or in the data source): its column names and its
+  ;; rows, each a hash column -> value
+  [query-rows (->* (hash?) ((or/c hash? #f)) (values (listof symbol?) (listof hash?)))]
+  ;; text-parameters : Library (Listof (cons name text)) -> Parameters | #f   values given as text
+  ;; (a command line's, a workspace's), each read in the type its parameter declares; a value that
+  ;; is none of its type is an exn:fail:user
+  [text-parameters (-> hash? (listof (cons/c string? string?)) (or/c hash? #f))]
   ;; a ViewDefinition over the data source (or the resources given) -> its rows, each a hash column -> value
   [view-rows (->* (hash?) ((or/c #f (listof hash?))) (listof hash?))]
   ;; the output formats over eval-view's rows (a Row is an ordered (listof (cons column jsexpr)))
@@ -78,7 +88,7 @@
 ;; definition's constraints — what the #lang form checks), else the operation's `invalid` error
 (define (typed-view js)
   (match (read-view js)
-    [(? list? problems) (operation-error "invalid" "not a valid ViewDefinition: ~a" (string-join problems "; "))]
+    [(? list? problems) (operation-error (code:issue-type "invalid") "not a valid ViewDefinition: ~a" (string-join problems "; "))]
     [node node]))
 
 ;; of-type : (listof resource) type-name -> (listof resource)   a view reads the resources of its type
@@ -118,29 +128,32 @@
   (define reference (input in "subjectReference"))
   (define given (length (filter values (list inline canonical reference))))
   (when (zero? given)
-    (operation-error "required" "a subject is needed: one of subjectResource, subjectCanonical and subjectReference"))
+    (operation-error (code:issue-type "required") "a subject is needed: one of subjectResource, subjectCanonical and subjectReference"))
   (unless (= given 1)
-    (operation-error "invalid" "exactly one of subjectResource, subjectCanonical and subjectReference is needed; got ~a" given))
+    (operation-error (code:issue-type "invalid") "exactly one of subjectResource, subjectCanonical and subjectReference is needed; got ~a" given))
   (define subject
     (cond
       [inline inline]
       [canonical (or (stored-by-canonical canonical)
-                     (operation-error "not-found" "no ViewDefinition or Library with canonical ~a is held or in the data source" canonical))]
+                     (operation-error (code:issue-type "not-found") "no ViewDefinition or Library with canonical ~a is held or in the data source" canonical))]
       [else
        (define ref (reference-text reference))
        (define m (regexp-match #px"^(?:.*/)?(ViewDefinition|Library)/([^/]+)$" ref))
        (or (and m ((data-source-read (current-data-source)) (cadr m) (caddr m)))
-           (operation-error "not-found" "cannot resolve subjectReference ~a" ref))]))
+           (operation-error (code:issue-type "not-found") "cannot resolve subjectReference ~a" ref))]))
   (unless (or (equal? (hash-ref subject 'resourceType #f) "ViewDefinition") (sql-library? subject))
-    (operation-error "invalid" "the subject is neither a ViewDefinition nor a SQLQuery or SQLView (a Library of one of those two types)"))
+    (operation-error (code:issue-type "invalid") "the subject is neither a ViewDefinition nor a SQLQuery or SQLView (a Library of one of those two types)"))
   subject)
 ;; current-held-artifacts : what the caller holds beside the data source
 (define current-held-artifacts (make-parameter '()))
 ;; held-artifact : url version|#f -> ViewDefinition | Library | #f   of that url (and version, when
-;; one is asked): among what the caller holds, else in the data source
+;; one is asked): among what the caller holds, else what the process has registered (fhir/registry:
+;; a workspace's files, a module's views), else in the data source
 (define (held-artifact url version)
-  (define (is? r) (and (equal? (hash-ref r 'url #f) url) (or (not version) (equal? (hash-ref r 'version #f) version))))
+  (define (is? r) (and (hash? r) (equal? (hash-ref r 'url #f) url) (or (not version) (equal? (hash-ref r 'version #f) version))))
   (or (findf is? (current-held-artifacts))
+      (for/or ([type (in-list '("ViewDefinition" "Library"))])
+        (let ([r (registered-resource type url)]) (and (is? r) r)))
       (for/or ([type (in-list '("ViewDefinition" "Library"))])
         (findf is? ((data-source-all (current-data-source)) type)))))
 ;; stored-by-canonical : canonical -> ViewDefinition | Library | #f   (url, or url|version)
@@ -156,12 +169,12 @@
 ;; `source` names data this implementation cannot reach
 ;; A Refusal is (list input code message): an input that is refused whenever it is given.
 (define refused-inputs
-  '(("source" "not-supported" "`source` is not supported: the data is the data source's, or the `resource` inputs")))
+  (list (list "source" (code:issue-type "not-supported") "`source` is not supported: the data is the data source's, or the `resource` inputs")))
 ;; … and those refused for one kind of subject (the definition's error table)
 (define refused-of-a-view
-  '(("parameters" "invalid" "`parameters` are a SQLQuery's or SQLView's: a ViewDefinition declares none")))
+  (list (list "parameters" (code:issue-type "invalid") "`parameters` are a SQLQuery's or SQLView's: a ViewDefinition declares none")))
 (define refused-of-a-library
-  '(("resource" "invalid" "`resource` is for a ViewDefinition: a SQLQuery or SQLView reads the tables of its dependencies")))
+  (list (list "resource" (code:issue-type "invalid") "`resource` is for a ViewDefinition: a SQLQuery or SQLView reads the tables of its dependencies")))
 ;; refuse-unheld! : Inputs [subject] -> void   an operation's inputs, or one `subject`'s; with the
 ;; subject, also what is refused of its kind
 (define (refuse-unheld! in [subject #f])
@@ -195,7 +208,7 @@
 ;; definition: "An unresolvable patient [group] is rejected"
 (define (resolved name type ref inline)
   (unless (stored type ref inline)
-    (operation-error "invalid" "the ~a ~a does not resolve: there is no such ~a in the data" name ref type))
+    (operation-error (code:issue-type "invalid") "the ~a ~a does not resolve: there is no such ~a in the data" name ref type))
   ref)
 ;; stored : type reference inline -> resource | #f
 (define (stored type ref inline)
@@ -273,18 +286,18 @@
 ;; formats : (Listof Format)   the formats written. The IG's code system has one more, in
 ;; `unwritten-formats`: a code in neither is no format.
 (define formats
-  (list (list "ndjson" (lambda (a header?) (binary "application/x-ndjson" (rows->ndjson (answer-rows a)))) #t)
-        (list "json" (lambda (a header?) (binary "application/json" (rows->json (answer-rows a)))) #t)
-        (list "csv" (lambda (a header?) (binary "text/csv" (rows->csv (answer-columns a) (answer-rows a) #:header? header?))) #t)
-        (list "fhir" (lambda (a header?)
+  (list (list (code:OutputFormatCodes "ndjson") (lambda (a header?) (binary "application/x-ndjson" (rows->ndjson (answer-rows a)))) #t)
+        (list (code:OutputFormatCodes "json") (lambda (a header?) (binary "application/json" (rows->json (answer-rows a)))) #t)
+        (list (code:OutputFormatCodes "csv") (lambda (a header?) (binary "text/csv" (rows->csv (answer-columns a) (answer-rows a) #:header? header?))) #t)
+        (list (code:OutputFormatCodes "fhir") (lambda (a header?)
                        (hasheq 'resourceType "Parameters"
                                'parameter (for/list ([r (in-list (answer-rows a))])
                                             (hasheq 'name "row" 'part (filter-map (answer-part a) r)))))
               #f)))
-(define default-format "ndjson")
+(define default-format (code:OutputFormatCodes "ndjson"))
 ;; unwritten-formats : (Listof (cons name message))   formats of the IG this implementation does not write
 (define unwritten-formats
-  '(("parquet" . "parquet output is not supported")))
+  (list (cons (code:OutputFormatCodes "parquet") "parquet output is not supported")))
 
 ;; view-rows-over : ViewDefinition Inputs -> (values typed-view (listof Row))   the view over the
 ;; data the inputs select. What the engine refuses of the view itself (a path that is not
@@ -295,9 +308,9 @@
   (define v (typed-view view))
   (define (engine-message e) (regexp-replace #rx"^eval-view: " (exn-message e) ""))
   (values v
-          (with-handlers ([exn:fail:view? (lambda (e) (operation-error "invalid" "not a valid ViewDefinition: ~a" (engine-message e)))]
+          (with-handlers ([exn:fail:view? (lambda (e) (operation-error (code:issue-type "invalid") "not a valid ViewDefinition: ~a" (engine-message e)))]
                           [(lambda (e) (and (exn:fail? e) (not (exn:fail:operation? e))))
-                           (lambda (e) (operation-error "processing" "~a" (engine-message e)))])
+                           (lambda (e) (operation-error (code:issue-type "processing") "~a" (engine-message e)))])
             (eval-view v (filter-map typed-resource (view-data in view))))))
 
 ;; ---- a Library as the subject -------------------------------------------------------------------
@@ -331,12 +344,12 @@
     (define name (hash-ref p 'name #f))
     (define d (findf (lambda (d) (equal? (param-name d) name)) declared))
     (unless d
-      (operation-error "invalid" "`parameters`: the subject declares no parameter `~a`~a" name
+      (operation-error (code:issue-type "invalid") "`parameters`: the subject declares no parameter `~a`~a" name
                        (if (null? declared) "" (format " (it declares ~a)" (string-join (map param-name declared) ", ")))))
     (define type (param-type d))
     (define key (string->symbol (string-append "value" (string-upcase (substring type 0 1)) (substring type 1))))
     (unless (hash-has-key? p key)
-      (operation-error "invalid" "`parameters`: `~a` is declared ~a: give its value as ~a" name type key))
+      (operation-error (code:issue-type "invalid") "`parameters`: `~a` is declared ~a: give its value as ~a" name type key))
     (values name (hash-ref p key))))
 
 ;; typed-part : Column -> ((cons name cell) -> part | #f)   a query's cell as `_format=fhir` writes
@@ -359,9 +372,10 @@
 ;; library-answer : Library Inputs limit -> Answer   a SQLQuery or SQLView run (query.rkt), its
 ;; failures as the operation's outcomes
 (define (library-answer library in limit)
-  (define a (with-handlers ([exn:fail:artifact? (lambda (e) (operation-error "invalid" "~a" (exn-message e)))])
+  (define a (with-handlers ([exn:fail:artifact? (lambda (e) (operation-error (code:issue-type "invalid") "~a" (exn-message e)))])
               (library->artifact library)))
-  (define codes '((not-found . "not-found") (context . "invalid") (invalid . "invalid") (parameters . "invalid")))
+  (define codes (list (cons 'not-found (code:issue-type "not-found")) (cons 'context (code:issue-type "invalid"))
+                      (cons 'invalid (code:issue-type "invalid")) (cons 'parameters (code:issue-type "invalid"))))
   (define r
     (with-handlers ([exn:fail:query? (lambda (e) (operation-error (cdr (assq (exn:fail:query-kind e) codes)) "~a" (exn-message e)))])
       (run-artifact a
@@ -375,10 +389,35 @@
           (for/list ([row (in-list (result-rows r))]) (map cons cols row))
           (typed-part (for/hasheq ([c (in-list (result-columns r))]) (values (string->symbol (column-name c)) (column-type c))))))
 
+;; query-rows : Library [Parameters] -> (values columns rows)
+(define (query-rows library [parameters #f])
+  (define a (library-answer library (if parameters (hash "parameters" (list parameters)) (hash)) #f))
+  (values (answer-columns a) (map row->hash (answer-rows a))))
+
+;; text-parameters : Library (Listof (cons name text)) -> Parameters | #f
+;; A name the Library does not declare is given as a string: running it says what it declares.
+(define (text-parameters library given)
+  (define declared
+    (for/hash ([p (in-list (let ([ps (hash-ref library 'parameter '())]) (if (list? ps) ps '())))] #:when (hash? p))
+      (values (hash-ref p 'name #f) (hash-ref p 'type #f))))
+  (define (entry name value)
+    (define (number what)
+      (or (string->number value 10) (raise-user-error (format "~a is ~a, and ~s is no number" name what value))))
+    (case (hash-ref declared name #f)
+      [("integer") (hasheq 'name name 'valueInteger (number "an integer"))]
+      [("decimal") (hasheq 'name name 'valueDecimal (number "a decimal"))]
+      [("boolean") (hasheq 'name name 'valueBoolean (cond [(equal? value "true") #t] [(equal? value "false") #f]
+                                                        [else (raise-user-error (format "~a is a boolean: true or false, not ~s" name value))]))]
+      [("date") (hasheq 'name name 'valueDate value)]
+      [("dateTime") (hasheq 'name name 'valueDateTime value)]
+      [else (hasheq 'name name 'valueString value)]))
+  (and (pair? given)
+       (hasheq 'resourceType "Parameters" 'parameter (for/list ([g (in-list given)]) (entry (car g) (cdr g))))))
+
 ;; view-answer : ViewDefinition Inputs limit -> Answer
 (define (view-answer view in limit)
   (for ([c (in-list (filter hash? (hash-ref in "context" '())))])
-    (operation-error "invalid" "`context`: ~a is no dependency of the subject (a ViewDefinition depends on nothing)"
+    (operation-error (code:issue-type "invalid") "`context`: ~a is no dependency of the subject (a ViewDefinition depends on nothing)"
                      (or (hash-ref c 'url #f) "an artifact with no url")))
   (define-values (v rows-all) (view-rows-over view in))
   (answer (view-columns v)
@@ -392,9 +431,9 @@
   (unless (null? context)
     (for ([c (in-list context)])
       (unless (string? (hash-ref c 'url #f))
-        (operation-error "invalid" "`context`: a supplied artifact has no url: nothing can depend on it")))
+        (operation-error (code:issue-type "invalid") "`context`: a supplied artifact has no url: nothing can depend on it")))
     (cond [(check-duplicates (map (lambda (c) (hash-ref c 'url)) context))
-           => (lambda (u) (operation-error "invalid" "`context`: two supplied artifacts have the url ~a" u))])
+           => (lambda (u) (operation-error (code:issue-type "invalid") "`context`: two supplied artifacts have the url ~a" u))])
     (define reached
       (parameterize ([current-held-artifacts (append context (current-held-artifacts))])
         (for*/list ([s (in-list subjects)] #:when (sql-library? s)
@@ -403,14 +442,14 @@
                                   (dependencies (library->artifact s) held-artifact)))])
           (car (string-split (car d) "|")))))
     (for ([c (in-list context)] #:unless (member (hash-ref c 'url) reached))
-      (operation-error "invalid" "`context`: ~a is no dependency of any subject" (hash-ref c 'url)))))
+      (operation-error (code:issue-type "invalid") "`context`: ~a is no dependency of any subject" (hash-ref c 'url)))))
 
 ;; run : ViewDefinition | Library, inputs, format -> resource   one subject, formatted
 (define (run subject in fmt #:limit [limit #f] #:header? [header? #t])
   (define a (if (sql-library? subject) (library-answer subject in limit) (view-answer subject in limit)))
   (cond [(assoc fmt formats) => (lambda (f) ((cadr f) a header?))]
-        [(assoc fmt unwritten-formats) => (lambda (u) (operation-error "not-supported" "~a" (cdr u)))]
-        [else (operation-error "invalid" "unknown _format ~a" fmt)]))
+        [(assoc fmt unwritten-formats) => (lambda (u) (operation-error (code:issue-type "not-supported") "~a" (cdr u)))]
+        [else (operation-error (code:issue-type "invalid") "unknown _format ~a" fmt)]))
 
 ;; ---- the operations -----------------------------------------------------------------------------
 ;; header? : Inputs -> boolean   `header`, true unless given false. A false given in a Parameters
@@ -446,7 +485,7 @@
    (lambda (in _)
      (define fmt (input in "_format" default-format))
      (when (for/or ([f (in-list formats)]) (and (equal? (car f) fmt) (not (caddr f))))
-       (operation-error "invalid" "_format=~a is $sql-run's: an export writes files (csv, ndjson or json)" fmt))
+       (operation-error (code:issue-type "invalid") "_format=~a is $sql-run's: an export writes files (csv, ndjson or json)" fmt))
      (refuse-unheld! in)
      (define subjects (map subject-inputs (hash-ref in "subject" '())))
      (define views (map subject-of subjects))
@@ -461,7 +500,7 @@
      (define names (for/list ([s (in-list subjects)] [v (in-list views)] [i (in-naturals 1)])
                      (or (input s "name") (hash-ref v 'name #f) (format "view-~a" i))))
      (cond [(check-duplicates names)
-            => (lambda (n) (operation-error "invalid" "two subjects would be the output ~s: give one a `name` of its own" n))])
+            => (lambda (n) (operation-error (code:issue-type "invalid") "two subjects would be the output ~s: give one a `name` of its own" n))])
      (define outputs
        (for/list ([v (in-list views)] [s (in-list subjects)] [name (in-list names)])
          (hasheq 'name "output"
@@ -477,7 +516,7 @@
      (define (echoed name key) (let ([v (input in name)]) (if v (list (hasheq 'name name key v)) '())))
      (hasheq 'resourceType "Parameters"
              'parameter (append (list (hasheq 'name "exportId" 'valueString id)
-                                      (hasheq 'name "status" 'valueCode "completed"))
+                                      (hasheq 'name "status" 'valueCode (code:ExportStatusCodes "completed")))
                                 (echoed "clientTrackingId" 'valueString)
                                 (echoed "_format" 'valueCode)
                                 outputs)))))

@@ -420,6 +420,32 @@
     (check-equal? (shape item) '(item (nested (select))))
     (check-equal? (start item) "(")
     (check-equal? (tok-index (hash-ref (parsed-starts p) (cadr (cadr item)))) 6))
+  ;; a query and a SQL view: told from a view by the token after CREATE; the SQL a flat run of tokens
+  (check-equal? (tree "CREATE QUERY q (a string, `b` date 'when') WITH (status = 'active') USING t = 'http://x' 'a table', u = 'http://y' AS SELECT a AS b FROM t WHERE x = :a; CREATE SQL VIEW v AS select 1; SELECT FROM P")
+                '(sof-file
+                  (sql-query (name "q")
+                             (parameters (parameter (name "a") "string") (parameter (name "`b`") "date" "'when'"))
+                             (elements (element "status" (value "'active'")))
+                             (using (dependency (name "t") "'http://x'" "'a table'") (dependency (name "u") "'http://y'"))
+                             (bodies (sql "SELECT" (stok "a") (stok "AS") (stok "b") (stok "FROM") (stok "t") (stok "WHERE") (stok "x") (stok "=") (stok ":") (stok "a"))))
+                  (sql-view (name "v") (bodies (sql "select" (stok "1"))))
+                  (view (query "P"))))
+  ;; SQL for all and SQL for one database; SQL in quotes; a dialect alone
+  (check-equal? (tree "CREATE QUERY AS WITH r AS (SELECT 1) SELECT * FROM r DIALECT 'duckdb' AS \"SELECT 2;\"; CREATE SQL VIEW DIALECT 'x' AS VALUES (1)")
+                '(sof-file
+                  (sql-query (bodies (sql "WITH" (stok "r") (stok "AS") (stok "(") (stok "SELECT") (stok "1") (stok ")") (stok "SELECT") (stok "*") (stok "FROM") (stok "r"))
+                                     (dialect "'duckdb'" (sql "\"SELECT 2;\""))))
+                  (sql-view (bodies (dialect "'x'" (sql "VALUES" (stok "(") (stok "1") (stok ")")))))))
+  (check-equal? (refusal "CREATE QUERY q AS") '("the statement ends after `AS`" 3))
+  (check-equal? (refusal "CREATE QUERY q (a string) SELECT 1") '("unexpected `SELECT`" 7))
+  (check-equal? (refusal "CREATE QUERY q (a) AS SELECT 1") '("unexpected `)`" 5))
+  (check-equal? (refusal "CREATE SQL q AS SELECT 1") '("unexpected word `q`" 2))
+  (check-equal? (refusal "CREATE SQL VIEW v (a string) AS SELECT 1") '("unexpected `(`" 4))
+  (check-equal? (refusal "CREATE QUERY q AS (SELECT 1)") '("unexpected `(`" 4))
+  (check-equal? (refusal "CREATE QUERY q AS \"SELECT 1\" FROM t") '("unexpected `FROM`" 5))
+  (check-equal? (refusal "CREATE QUERY q USING t 'x' AS SELECT 1") '("unexpected string `'x'`" 5))
+  (check-equal? (refusal "CREATE QUERY q AS SELECT 1 DIALECT AS SELECT 2") '("unexpected `AS`" 7))
+  (check-equal? (refusal "CREATE TABLE t AS SELECT 1") '("unexpected word `TABLE`" 1))
   ;; refusals: the first token no statement could hold there, or the end
   (check-equal? (refusal "SELECT id FROM Patient") #f)
   (check-equal? (refusal "SELECT id FROM") '("the statement ends after `FROM`" 2))

@@ -10,6 +10,9 @@
 ;;;   the law (LANGUAGE.md, section 7): a view decompiled and compiled again is the view — over the
 ;;;     shared suite's views, the IG's own examples, the document's examples, and views grown at
 ;;;     random from every shape a select can take.
+;;;   queries and SQL views (sections 5.9 to 5.12): each file example compiles to the JSON, and
+;;;     means the text, shown after it; the same law over the IG's example Libraries, the
+;;;     document's own and Libraries grown at random.
 
 (require rackunit racket/list racket/string racket/file racket/runtime-path json
          (only-in fhir/package read-package)
@@ -19,6 +22,7 @@
          "../features.rkt" "../compile.rkt" "../decompile.rkt" "../sof.rkt"
          (only-in "../parser/lexer.rkt" keywords)
          (only-in "../definition.rkt" read-view)
+         "../library.rkt"
          (only-in "../operations.rkt" view-rows))
 
 (define-runtime-path document "../LANGUAGE.md")
@@ -56,7 +60,8 @@
 (test-case "the keywords and the constant types are the lexer's and the compiler's"
   (define plain (map words (blocks "")))
   (check-true (and (member keywords plain) #t) "section 3.2 lists the lexer's keywords, in its order")
-  (check-true (and (member constant-types plain) #t) "section 5.7 lists the compiler's constant types"))
+  (check-true (and (member constant-types plain) #t) "section 5.7 lists the compiler's constant types")
+  (check-true (and (member parameter-types plain) #t) "section 5.9 lists the types a parameter may have"))
 
 (define-values (_manifest ig-resources ig-examples) (read-package ig-package))
 (define definition
@@ -186,3 +191,99 @@
   (for ([o (in-list outcomes)])
     (check-eq? (cdr o) 'same (if (pair? (cdr o)) (format "~a\n~a" (jsexpr->string (car o)) (cadr (cdr o))) (jsexpr->string (car o)))))
   (check-true (for/or ([o (in-list outcomes)]) (regexp-match? #rx"UNION ALL" (view->sof (car o))))))
+
+;; ---- queries and SQL views ------------------------------------------------------------------------
+;; A file example is a ```sof-file block: statements that read one another. After it stands what
+;; it compiles to, as JSON (a list of resources), or what it means, as the text those resources
+;; decompile to (```sof-canonical-file).
+(define file-examples (blocks "sof-file"))
+
+(test-case "every file example is read, and compiles to the JSON or means the text shown after it"
+  (check-true (>= (length file-examples) 4))
+  (for ([e (in-list file-examples)]) (check-not-exn (lambda () (read-sof e)) e))
+  (define as-json (pairs "sof-file" "json"))
+  (define as-text (pairs "sof-file" "sof-canonical-file"))
+  (check-equal? (+ (length as-json) (length as-text)) (length file-examples) "a file example with nothing after it")
+  (check-true (pair? as-json))
+  (for ([e (in-list as-json)])
+    (check-equal? (sof->resources (car e)) (string->jsexpr (cdr e)) (car e)))
+  (for ([e (in-list as-text)])
+    (check-equal? (string-trim (resources->sof (sof->resources (car e)))) (string-trim (cdr e)) (car e))
+    ;; the text shown is itself a file that states the same resources
+    (check-equal? (sof->resources (cdr e)) (sof->resources (car e)) (cdr e))))
+
+;; library-outcome : Library -> 'same | 'unwritable | (list 'differs text)
+(define (library-outcome r)
+  (with-handlers ([exn:fail:unwritable? (lambda (e) 'unwritable)])
+    (define written (resource->sof r))
+    (define back (sof->resources written))
+    (cond [(not (equal? back (list r))) (list 'differs written)]
+          [(not (equal? (resource->sof (car back)) written)) (list 'not-canonical written)]
+          [else 'same])))
+
+(test-case "the law over the IG's example Libraries and the document's"
+  (define ig-libraries (for/list ([e (in-list ig-examples)] #:when (sql-library? (cdr e))) (cdr e)))
+  (check-equal? (length ig-libraries) 5)
+  (for ([r (in-list ig-libraries)]) (check-eq? (library-outcome r) 'same (hash-ref r 'name)))
+  (for* ([e (in-list file-examples)] [r (in-list (sof->resources e))])
+    (check-eq? (if (sql-library? r) (library-outcome r) (outcome r)) 'same e)))
+
+;; every part a statement has, or none of it: a name that is a word, a keyword or neither; elements
+;; (a default overridden or left out); parameters of each type; tables with and without their
+;; words; SQL that is written bare and SQL that is not
+(define (random-library)
+  (define (pick l) (list-ref l (random (length l))))
+  (define kind (pick '(query query view)))
+  (define params
+    (if (eq? kind 'view) '()
+        (for/list ([n (in-list (take '("since" "top" "TYPE" "flag_1") (random 5)))])
+          (param n (pick parameter-types) (pick (list #f "what it is" "it's \"this\"\nand that"))))))
+  (define deps
+    (for/list ([l (in-list (take '("patients" "t2" "Obs_View") (random 4)))])
+      (dep l (format "http://example.org/ViewDefinition/~a~a" l (pick '("" "|1.0"))) (pick '(#f "a table")))))
+  (define using (if (pair? params) (format " WHERE a = :~a" (param-name (car params))) ""))
+  (define (sql)
+    (pick (list (string-append "SELECT a, b AS c FROM patients" using)
+                (string-append "select *\nfrom t2 -- every row\nwhere x = 'it''s; fine'" (regexp-replace #rx"WHERE" using "and"))
+                "WITH r AS (SELECT 1 AS a) SELECT a FROM r"
+                "VALUES (1, 'x')"
+                "-- a comment first\nSELECT 1"
+                "SELECT 1;\n"
+                "SELECT a # b, '\\', \"quoted \\\" id\" FROM t2"
+                "SELECT 1 FROM fhir.Patient p"
+                "SELECT DIALECT FROM t2"
+                "  SELECT 1  ")))
+  (define contents
+    (append (if (or (zero? (random 4))) '() (list (content #f (sql))))
+            (for/list ([d (in-list (take '("postgresql" "duckdb" "spark-sql") (random 3)))]) (content d (sql)))))
+  (define elements
+    (for/fold ([h (hasheq)])
+              ([e (in-list (list (cons 'url "http://example.org/Library/x") (cons 'title "A 'title'") (cons 'status "active") (cons 'status 'null)
+                                 (cons 'meta 'null) (cons 'meta (hasheq 'profile (list "http://example.org/p") 'tag (list (hasheq 'code "x"))))
+                                 (cons 'version "1.0.0") (cons 'experimental #t)
+                                 (cons 'contact (list (hasheq 'name "A" 'telecom (list (hasheq 'system "url" 'value "http://x")))))))]
+               #:when (zero? (random 3)))
+      (hash-set h (car e) (cdr e))))
+  (artifact->library
+   (artifact kind (pick '(#f "report" "TYPE" "odd name")) elements params deps
+             (if (null? contents) (list (content (pick '(#f "sqlite")) (sql))) contents))))
+
+(test-case "the law over Libraries grown at random"
+  (random-seed 20261213)
+  (define outcomes (for/list ([_ (in-range 400)]) (define r (random-library)) (cons r (library-outcome r))))
+  (for ([o (in-list outcomes)])
+    (check-eq? (cdr o) 'same (if (pair? (cdr o)) (format "~a\n~a" (jsexpr->string (car o)) (cadr (cdr o))) (jsexpr->string (car o)))))
+  (define texts (map (lambda (o) (resource->sof (car o))) outcomes))
+  (check-true (for/or ([t (in-list texts)]) (regexp-match? #rx"AS\n\"" t)) "SQL written in quotes")
+  (check-true (for/or ([t (in-list texts)]) (regexp-match? #rx"DIALECT 'duckdb' AS" t)))
+  (check-true (for/or ([t (in-list texts)]) (regexp-match? #rx"CREATE SQL VIEW" t))))
+
+(test-case "what a statement cannot say of a Library is refused by name"
+  (define base (artifact->library (artifact 'query "q" (hasheq) (list (param "a" "string" #f)) '() (list (content #f "SELECT :a")))))
+  (define (refusal r) (with-handlers ([exn:fail:unwritable? exn-message]) (resource->sof r) #f))
+  (check-regexp-match #rx"the parameter `a` is a code" (refusal (hash-set base 'parameter (list (hasheq 'name "a" 'use "in" 'type "code")))))
+  (check-regexp-match #rx"not of use `in`" (refusal (hash-set base 'parameter (list (hasheq 'name "a" 'use "out" 'type "string")))))
+  (check-regexp-match #rx"relatedArtifact of type" (refusal (hash-set base 'relatedArtifact (list (hasheq 'type "citation" 'label "x" 'resource "http://x")))))
+  (check-regexp-match #rx"stands after its SQL for"
+                      (refusal (artifact->library (artifact 'query "q" (hasheq) '() '() (list (content "duckdb" "SELECT 1") (content #f "SELECT 2"))))))
+  (check-regexp-match #rx"the resource is a Patient" (refusal (hasheq 'resourceType "Patient"))))

@@ -205,27 +205,15 @@
   (values (car chosen) (cdr chosen) (map car stated)))
 
 ;; parameters-given : args Library -> Parameters | #f   each `--param name=value` as the value of the
-;; parameter the query declares under that name, in that parameter's type
+;; parameter the query declares under that name, in that parameter's type (operations.rkt)
 (define (parameters-given args library)
-  (define declared
-    (for/hash ([p (in-list (let ([ps (hash-ref library 'parameter '())]) (if (list? ps) ps '())))])
-      (values (hash-ref p 'name #f) (hash-ref p 'type #f))))
   (define given
     (for/list ([text (in-list (all-values args "--param"))])
       (define m (regexp-match #px"^([^=]+)=(.*)$" text))
       (unless m (usage-error "sql-on-fhir" usages "run" (format "--param takes <name>=<value> (got ~a)" text)))
-      (define-values (name value) (values (cadr m) (caddr m)))
-      (define (number what)
-        (or (string->number value 10) (fail "--param ~a: ~a is ~a, and ~s is no number" name name what value)))
-      (case (hash-ref declared name #f)
-        [("integer") (hasheq 'name name 'valueInteger (number "an integer"))]
-        [("decimal") (hasheq 'name name 'valueDecimal (number "a decimal"))]
-        [("boolean") (hasheq 'name name 'valueBoolean (cond [(equal? value "true") #t] [(equal? value "false") #f]
-                                                          [else (fail "--param ~a: ~a is a boolean, true or false" name name)]))]
-        [("date") (hasheq 'name name 'valueDate value)]
-        [("dateTime") (hasheq 'name name 'valueDateTime value)]
-        [else (hasheq 'name name 'valueString value)])))
-  (and (pair? given) (hasheq 'resourceType "Parameters" 'parameter given)))
+      (cons (cadr m) (caddr m))))
+  (with-handlers ([exn:fail:user? (lambda (e) (fail "--param: ~a" (exn-message e)))])
+    ((dynamic-require operations-module 'text-parameters) library given)))
 
 (define (read-data f)
   (cond [(not f) empty-data-source]

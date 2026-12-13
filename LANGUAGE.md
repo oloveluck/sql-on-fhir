@@ -1,7 +1,8 @@
 # The SQL on FHIR source language
 
-This document defines the text form of a SQL on FHIR view that this package reads: a small SQL
-dialect whose expressions are FHIRPath, kept in `.sof` files.
+This document defines the text form of SQL on FHIR that this package reads: a small SQL dialect
+whose expressions are FHIRPath, kept in `.sof` files. A file states views, and the queries that
+read them.
 
 **What it is for.** The SQL on FHIR standard defines a view as a FHIR resource, a *ViewDefinition*,
 written as JSON. That JSON is what the standard's tools exchange and what this package's engine
@@ -14,6 +15,17 @@ patients.sof  --compile-->  ViewDefinition (JSON)  --run-->  rows
               <-decompile--
 ```
 
+**Queries too.** A view makes a table; what is asked of tables is SQL. The standard has resources
+for that as well — a *SQLQuery* and a *SQLView*, each a FHIR Library that holds the SQL, names the
+tables it reads and declares its parameters — and the language states them (`CREATE QUERY`,
+`CREATE SQL VIEW`: sections 5.9 to 5.11). And a query may name FHIR's resources as tables and
+read them with FHIRPath where SQL has a column (section 5.12): the views it needs are derived,
+and nobody writes one.
+
+```
+report.sof  --compile-->  ViewDefinitions + a Library of SQL (JSON)  --run-->  rows
+```
+
 **Its standing.** The language is this package's own. The standard has no text form, and nothing
 here changes what a ViewDefinition is or means: a statement means exactly the ViewDefinition it
 compiles to, and that resource is held to the standard's definition of one. This document is the
@@ -22,8 +34,10 @@ hold the parser to it, text by text), and
 every example below is compiled by the package's tests and compared with the JSON beside it
 (section 10 says how the document is held).
 
-Language version 1 (2026-11-24; the tokens defined formally and the grammar given for ANTLR as
-well on 2026-12-07). It compiles to ViewDefinitions of SQL on FHIR 3.0.0-ballot.
+Language version 2 (2026-12-13: queries, SQL views, and resources as tables; version 1, views
+alone, was 2026-11-24, with the tokens defined formally and the grammar given for ANTLR as well
+on 2026-12-07). It compiles to ViewDefinitions, SQLQuery and SQLView Libraries of SQL on FHIR
+3.0.0-ballot.
 
 ## 1. An example
 
@@ -69,9 +83,14 @@ Everything else in this document follows from three rules.
 2. **Between the keywords stands FHIRPath, as it is.** A path is not parsed into anything else and
    has no syntax of this language inside it: what is written is what the ViewDefinition's `path`,
    `forEach` or `where` holds (section 6).
-3. **The text and the resource say the same thing, both ways.** Each statement compiles to exactly
-   one ViewDefinition; a ViewDefinition decompiles to exactly one text; and compiling that text
-   gives the ViewDefinition back, element for element (section 7).
+3. **The text and the resource say the same thing, both ways.** A view's statement compiles to
+   exactly one ViewDefinition, and a query's or a SQL view's to exactly one Library (with a
+   ViewDefinition for each resource type its SQL reads as a table: section 5.12); each such
+   resource decompiles to exactly one text; and compiling that text gives the resource back,
+   element for element (section 7).
+
+One thing is not FHIRPath: the SQL of a query or a SQL view. It stands after `AS` and is taken as
+written (section 5.9).
 
 ## 3. Lexical structure
 
@@ -81,7 +100,8 @@ space separates tokens and is otherwise without meaning, except inside a path (s
 ### 3.1 Comments
 
 `--` and `//` begin a comment that ends with the line. `/*` begins a comment that ends at the next
-`*/`. A comment may stand wherever white space may, and counts as white space.
+`*/`. A comment may stand wherever white space may, and counts as white space. (Inside the SQL of a
+query a comment is part of the SQL, as written: section 5.9.)
 
 ### 3.2 Keywords
 
@@ -236,14 +256,18 @@ sql         : QUOTED | (SELECT | WITH | WORD) stok*
 stok        : WORD | MEMBER | NUMBER | STRING | QUOTED | BACKTICK | ATLIT | SYMBOL | EQ | "(" | ")" | "[" | "]" | "{" | "}" | "," | ":" | CREATE | VIEW | WITH | AS | DECLARE | SELECT | FROM | REPEAT | OR | NULL | UNION | ALL | WHERE | AND | TYPE | COLLECTION | NOT | DESCRIPTION | TAG | QUERY | SQL | USING
 ```
 
-Five things the grammar leaves open are settled when a statement is compiled:
+A statement is told by its first two tokens: `CREATE QUERY`, `CREATE SQL`, or anything else, a
+view. Things the grammar leaves open are settled when a statement is compiled:
 
 - a `column` without `AS` must be a single word (section 5.2);
 - a `union` must be the last item of its `SELECT` (section 5.5);
 - the `WORD` giving a constant's type must be one of the nineteen types of section 5.7;
 - a `value` that is a `WORD` must be `true`, `false` or `null`, and a `SYMBOL` before a number
   must be `-`;
-- a `MEMBER` in a column's `TYPE` must begin with `.` (`Observation.referenceRange`).
+- a `MEMBER` in a column's `TYPE` must begin with `.` (`Observation.referenceRange`);
+- the `WORD` giving a parameter's type must be one of the six of section 5.9, and a parameter's
+  or a table's name a name SQL takes;
+- a `sql` must be one statement that reads (section 5.9).
 
 **The same grammar for ANTLR.** `parser/SqlOnFhir.g4` is this grammar and the tokens of section
 3.4 as one ANTLR 4 grammar file, for a tool that is not written in Racket: a syntax highlighter,
@@ -255,9 +279,10 @@ and section 10 says how that is held.
 
 ## 5. What a statement means
 
-A source text is any number of statements, separated by `;` (a `;` after the last is allowed). Each
-statement is one view and compiles to one ViewDefinition. This table says where each element of a
-ViewDefinition is written; the sections after it give the detail.
+A source text is any number of statements, separated by `;` (a `;` after the last is allowed). A
+statement is a view, a query or a SQL view. Sections 5.1 to 5.8 are the view: it compiles to one
+ViewDefinition, and this table says where each element of a ViewDefinition is written. Sections
+5.9 to 5.12 are the query and the SQL view.
 
 | ViewDefinition element | written as |
 |---|---|
@@ -549,6 +574,287 @@ SELECT id FROM Observation
  "select": [{"column": [{"name": "id", "path": "id"}]}]}
 ```
 
+### 5.9 `CREATE QUERY`: SQL over the tables
+
+A view makes a table. A query is SQL over tables: it joins them, filters, groups and orders.
+`CREATE QUERY` states one, and compiles to the standard's resource for it, a *SQLQuery* — a FHIR
+Library that holds the SQL, names each table the SQL reads, and declares the query's parameters.
+
+```sof-file
+CREATE VIEW patients AS
+SELECT getResourceKey() AS id, gender, birthDate AS birth_date
+FROM Patient;
+
+CREATE QUERY born_since (since date 'the earliest birth date')
+  WITH (title = 'Women born on or after a date')
+AS
+SELECT id, birth_date
+FROM patients
+WHERE gender = 'female' AND birth_date >= :since
+ORDER BY birth_date
+```
+
+The file states two resources: the view, and the query that reads it.
+
+```json
+[{
+ "resourceType": "ViewDefinition",
+ "url": "http://example.org/ViewDefinition/patients",
+ "name": "patients",
+ "resource": "Patient",
+ "select": [
+  {
+   "column": [
+    {
+     "path": "getResourceKey()",
+     "name": "id"
+    },
+    {
+     "path": "gender",
+     "name": "gender"
+    },
+    {
+     "path": "birthDate",
+     "name": "birth_date"
+    }
+   ]
+  }
+ ]
+},
+{
+ "resourceType": "Library",
+ "meta": {
+  "profile": [
+   "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"
+  ]
+ },
+ "name": "born_since",
+ "title": "Women born on or after a date",
+ "status": "draft",
+ "type": {
+  "coding": [
+   {
+    "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+    "code": "sql-query"
+   }
+  ]
+ },
+ "relatedArtifact": [
+  {
+   "type": "depends-on",
+   "label": "patients",
+   "resource": "http://example.org/ViewDefinition/patients"
+  }
+ ],
+ "parameter": [
+  {
+   "name": "since",
+   "use": "in",
+   "documentation": "the earliest birth date",
+   "type": "date"
+  }
+ ],
+ "content": [
+  {
+   "extension": [
+    {
+     "url": "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/sql-text",
+     "valueString": "SELECT id, birth_date\nFROM patients\nWHERE gender = 'female' AND birth_date >= :since\nORDER BY birth_date"
+    }
+   ],
+   "contentType": "application/sql",
+   "data": "U0VMRUNUIGlkLCBiaXJ0aF9kYXRlCkZST00gcGF0aWVudHMKV0hFUkUgZ2VuZGVyID0gJ2ZlbWFsZScgQU5EIGJpcnRoX2RhdGUgPj0gOnNpbmNlCk9SREVSIEJZIGJpcnRoX2RhdGU="
+  }
+ ]
+}]
+```
+
+| Library element | written as |
+|---|---|
+| `type` | `CREATE QUERY`: the standard's code for a SQL query |
+| `name` | `CREATE QUERY name` |
+| `parameter` | `(name type 'documentation', …)` after the name; each is an input (`use` is `in`) |
+| `relatedArtifact` | the tables the SQL reads: `USING table = 'canonical'`, or found (section 5.11) |
+| `content` | `AS` and the SQL; `DIALECT 'name' AS` and the SQL for one database |
+| every other element of the Library (`url`, `title`, `status`, `version`, `description`, …) | `WITH (element = value)`, as for a view (section 5.8) |
+
+Two elements are written for you unless `WITH` says otherwise: `status` is `draft`, and
+`meta.profile` claims the standard's SQLQuery profile. `WITH (status = null)` leaves one out.
+
+**The SQL.** After `AS` stands the SQL, and the Library holds it as written: from its first token
+to its last, with its line breaks, its spacing and the comments inside it. It ends at a `;`, at
+`DIALECT`, or with the file. It is not FHIRPath and nothing in it is this language's: it is read
+as tokens only to find where it ends, so a `;` inside a string does not end it. It must be one
+statement that reads — it begins `SELECT`, `WITH` or `VALUES` — because that is what a query is.
+
+SQL that these rules cannot hold is written between double quotes, as it is (`\"` for a double
+quote, `\\` for a backslash): SQL with text that is no token of this language (a `#`, a
+backslash, an `@` before a letter), with a `;` or a comment at its end, with the word `DIALECT`,
+or with `//`, which begins a comment here and divides in some databases.
+
+**Parameters.** A parameter has a name, a type and, optionally, its documentation; the SQL
+writes it `:name`. The types are the six the standard says how to pass a value of:
+
+```
+string integer date dateTime boolean decimal
+```
+
+A `:name` in the SQL that the query does not declare is an error. A value is bound when the
+query runs, never written into the SQL.
+
+**Dialects.** A query's SQL is for every database. Where one database needs its own, `DIALECT
+'name' AS` gives it, after the SQL for all (or alone, when there is none for all); a database
+that knows its dialect takes that text, any other the first. The Library's content type says
+which is which (`application/sql;dialect=postgresql`).
+
+```sof-file
+CREATE QUERY newest (n integer)
+  USING patients = 'http://example.org/ViewDefinition/patients'
+AS
+SELECT id FROM patients ORDER BY birth_date DESC LIMIT :n
+DIALECT 'tsql' AS
+SELECT TOP (:n) id FROM patients ORDER BY birth_date DESC
+```
+
+```sof-canonical-file
+CREATE QUERY newest (n integer)
+  USING patients = 'http://example.org/ViewDefinition/patients'
+AS
+SELECT id FROM patients ORDER BY birth_date DESC LIMIT :n
+DIALECT 'tsql' AS
+SELECT TOP (:n) id FROM patients ORDER BY birth_date DESC;
+```
+
+### 5.10 `CREATE SQL VIEW`: a query other queries read
+
+A *SQLView* is a Library of SQL that stands where a table stands: a query selects from it as from
+a view. `CREATE SQL VIEW` states one. It is written as a query is, and takes no parameters.
+
+```sof-file
+CREATE VIEW patients AS
+SELECT getResourceKey() AS id, gender, birthDate AS birth_date
+FROM Patient;
+
+CREATE SQL VIEW women AS
+SELECT id, birth_date FROM patients WHERE gender = 'female';
+
+CREATE QUERY oldest_women (n integer) AS
+SELECT id FROM women ORDER BY birth_date LIMIT :n
+```
+
+Compiled, each statement says where the table it reads is:
+
+```sof-canonical-file
+CREATE VIEW patients
+  WITH (url = 'http://example.org/ViewDefinition/patients')
+AS
+SELECT
+  getResourceKey() AS id,
+  gender,
+  birthDate AS birth_date
+FROM Patient;
+
+CREATE SQL VIEW women
+  WITH (url = 'http://example.org/Library/women')
+  USING patients = 'http://example.org/ViewDefinition/patients'
+AS
+SELECT id, birth_date FROM patients WHERE gender = 'female';
+
+CREATE QUERY oldest_women (n integer)
+  USING women = 'http://example.org/Library/women'
+AS
+SELECT id FROM women ORDER BY birth_date LIMIT :n;
+```
+
+### 5.11 The tables a statement's SQL names
+
+A Library names each table its SQL reads: the name the SQL uses, and the canonical url of the
+ViewDefinition or SQLView that makes the table. There are three ways to say it.
+
+- **`USING table = 'canonical'`**, with an optional third part, what the table is in words. This
+  is the standard's own form, and the only one a statement needs when its tables are defined
+  elsewhere.
+- **By name, in the same file.** A word of the SQL that is the name of a view or a SQL view of
+  the file is that statement (the example of section 5.10: nothing says where `patients` or
+  `women` is). The statement read is said to be at `<base>/ViewDefinition/<name>` — a SQL view at
+  `<base>/Library/<name>` — unless it states its own `url`; `<base>` is `http://example.org`
+  unless whoever compiles the file gives another (a workspace gives its own).
+- **A resource type** (section 5.12).
+
+A table named with `USING` is never looked for. A table's name is a name SQL takes: letters,
+digits and `_`, starting with a letter.
+
+### 5.12 Resources as tables
+
+A query may read FHIR's resources without a view having been written for them. In its SQL,
+
+- `fhir.Patient p` is the Patient resources as a table called `p` (`AS p` reads the same; with
+  no alias the table is called by its type, `Patient`);
+- `p.` and, directly after it, a FHIRPath — names, calls, indexers, no space — is a column of
+  that table: the value of the path for the row's resource.
+
+```sof-file
+CREATE QUERY hba1c_by_sex (code string 'the LOINC code of the test') AS
+SELECT p.gender AS sex, count(*) AS tests, avg(o.value.ofType(Quantity).value) AS mean
+FROM fhir.Patient p
+JOIN fhir.Observation o ON o.subject.getReferenceKey(Patient) = p.getResourceKey()
+WHERE o.code.coding.where(system = 'http://loinc.org').code.first() = :code
+GROUP BY p.gender
+```
+
+Nothing here is new to the standard. The statement compiles to a ViewDefinition for each table,
+with a column for each path the SQL reads, and to a query in plain SQL over them — what this
+text says:
+
+```sof-canonical-file
+CREATE VIEW hba1c_by_sex_p
+  WITH (url = 'http://example.org/ViewDefinition/hba1c_by_sex_p',
+        status = 'draft')
+AS
+SELECT
+  gender,
+  getResourceKey() AS getResourceKey
+FROM Patient;
+
+CREATE VIEW hba1c_by_sex_o
+  WITH (url = 'http://example.org/ViewDefinition/hba1c_by_sex_o',
+        status = 'draft')
+AS
+SELECT
+  value.ofType(Quantity).value AS value_ofType_value,
+  subject.getReferenceKey(Patient) AS subject_getReferenceKey,
+  code.coding.where(system = 'http://loinc.org').code.first() AS code_coding_where_code_first
+FROM Observation;
+
+CREATE QUERY hba1c_by_sex (code string 'the LOINC code of the test')
+  USING hba1c_by_sex_p = 'http://example.org/ViewDefinition/hba1c_by_sex_p',
+        hba1c_by_sex_o = 'http://example.org/ViewDefinition/hba1c_by_sex_o'
+AS
+SELECT p."gender" AS sex, count(*) AS tests, avg(o."value_ofType_value") AS mean
+FROM hba1c_by_sex_p p
+JOIN hba1c_by_sex_o o ON o."subject_getReferenceKey" = p."getResourceKey"
+WHERE o."code_coding_where_code_first" = :code
+GROUP BY p."gender";
+```
+
+The rules:
+
+- A path is FHIRPath, checked as a view's paths are, and ends where SQL goes on: at a space, an
+  operator, a comma, a closing bracket. It must give one value for a resource (`.first()` where
+  an element repeats), as a view's column must.
+- Each distinct path of an alias is one column, named by the names the path walks, joined by `_`
+  (`name.family.first()` is `name_family_first`); the SQL is rewritten to select it,
+  `p."name_family_first"`. Name it in SQL as you would any column: `… AS family`.
+- The table of an alias is the ViewDefinition `<statement>_<alias>` (`q<n>_<alias>` for the n-th
+  statement of the file when it has no name), at `<base>/ViewDefinition/…`, with the statement's
+  status. A table nothing is read of (`SELECT count(*) FROM fhir.Patient p`) has the one column
+  `id`.
+- `p.*` is SQL's own: every column the statement reads of `p`.
+- This is read in SQL written bare. SQL in double quotes is taken as it stands.
+
+A row for each item of a repeating element (every name, every telecom) is what a view's nested
+`SELECT … FROM` is for (section 5.3): write that view, and select from it by name.
+
 ## 6. Paths
 
 ### 6.1 What a path is
@@ -635,6 +941,13 @@ FROM Patient
 WHERE active = true
 ```
 
+**Queries and SQL views.** The same law holds of a SQLQuery and a SQLView: the Library decompiles
+to one `CREATE QUERY` or `CREATE SQL VIEW` statement, and compiling it gives the Library back.
+Its tables are written out (`USING`), whatever way the text it came from found them, and its SQL
+is written as it is — bare when that reads back as itself, else in double quotes. A resource
+named as a table (section 5.12) is never written back: what was derived from it is a
+ViewDefinition and SQL over it, and those are what the text says.
+
 ## 8. What the language cannot say
 
 A ViewDefinition holding one of these has no text, and decompiling it is refused with the reason:
@@ -647,11 +960,16 @@ A ViewDefinition holding one of these has no text, and decompiling it is refused
   exactly one value, a view without a `resource`: none of these is a ViewDefinition by the
   standard's definition either.
 
-Three more limits are worth knowing. A file's statements are independent: there is no way for one
-view to refer to another. A statement says nothing about data, so `run` takes the data from its
-arguments. And the language has only the ViewDefinition's own vocabulary: no `JOIN`, `GROUP BY` or
-`ORDER BY`, because a ViewDefinition has none (those belong to the SQL that queries the tables
-views make).
+A Library has no text when it is no SQLQuery or SQLView by the standard's profiles, or holds what a
+statement has no place for: a parameter of a type other than the six, a parameter that is not an
+input, a related artifact that is no dependency, a content that is not SQL or lacks its readable
+copy, its SQL for one dialect written before its SQL for every database.
+
+Three more limits are worth knowing. A view cannot refer to another view: a ViewDefinition reads
+one resource type and nothing else (a query reads views). A statement says nothing about data, so
+`run` takes the data from its arguments. And a view has only the ViewDefinition's own vocabulary:
+no `JOIN`, `GROUP BY` or `ORDER BY`, because a ViewDefinition has none — those are SQL, and
+`CREATE QUERY` is where SQL is written.
 
 ## 9. Errors
 
@@ -707,10 +1025,37 @@ SELECT id AS `patient-id` FROM Patient
 3:1: not a valid ViewDefinition: select[0].column[0].name "patient-id" is not a name a database takes: letters, digits and _ only, starting with a letter
 ```
 
+**A query's SQL.** The SQL is the database's to judge, and it does so when the query runs. What
+can be told from the text is said when it is compiled: a parameter the query does not declare, SQL
+that does not read, a path of a resource that is not FHIRPath.
+
+```sof-refused
+CREATE QUERY recent AS
+SELECT id FROM patients WHERE birth_date >= :since
+```
+```text
+2:1: the SQL reads `:since`, which is no parameter of the query: declare it — CREATE QUERY recent (since string)
+```
+
+```sof-refused
+CREATE QUERY names AS
+SELECT p.name.where(use = ).family FROM fhir.Patient p
+```
+```text
+2:41: `p.name.where(use = ).family` reads "name.where(use = ).family", which is not FHIRPath: unexpected `)`
+```
+
+```sof-refused
+CREATE QUERY tidy AS DELETE FROM patients
+```
+```text
+1:22: the SQL is not one statement that reads: it begins SELECT, WITH or VALUES, and nothing follows a `;`
+```
+
 ## 10. Files, commands, and how this document is held
 
 **Files.** A source text is kept in a file ending `.sof`. What a file holds is told by how it
-begins: `{` is a ViewDefinition as JSON; anything else is source text. A first line
+begins: `{` is a resource as JSON (a ViewDefinition, or a Library of SQL); anything else is source text. A first line
 `#lang sql-on-fhir` makes the file a Racket module as well, which provides its views
 (`resources`, `(->json)`) and prints them as JSON when run.
 
@@ -718,13 +1063,22 @@ begins: `{` is a ViewDefinition as JSON; anything else is source text. A first l
 
 ```
 sql-on-fhir run patients.sof data/ --format csv   # compile the first view and run it
-sql-on-fhir compile patients.sof                  # the ViewDefinitions, as FHIR JSON
-sql-on-fhir compile patients.sof -o views/        # each written to views/<name>.view.json
-sql-on-fhir decompile patients.view.json          # a ViewDefinition as source text
+sql-on-fhir run report.sof data/ --param since=1990-01-01
+                                                  # a file with a query: run the query over its tables
+sql-on-fhir run report.sof data/ --name women     # the statement of that name
+sql-on-fhir compile patients.sof                  # the resources, as FHIR JSON
+sql-on-fhir compile patients.sof -o out/          # each written to out/<name>.view.json (.library.json)
+sql-on-fhir decompile patients.view.json          # a ViewDefinition, a query or a SQL view as source text
 ```
 
-**From Racket.** `(require sql-on-fhir)`: `sof->views` (text to ViewDefinitions), `read-sof` (the
-same, each checked as a view, with where it begins), `view->sof` and `views->sof` (back to text).
+`run` runs one statement of a file: the one named, else the file's first query, else its first SQL
+view, else its first view. The file's other statements are the tables that one may read; `--with
+<file or directory>` names more.
+
+**From Racket.** `(require sql-on-fhir)`: `sof->resources` (text to the resources it states),
+`sof->views` (the ViewDefinitions among them), `read-sof` (the same, each checked as what it is,
+with where it begins), `view->sof`, `library->sof`, `resource->sof` and `resources->sof` (back to
+text).
 
 **How the grammar is held.** What reads a text is written by hand, for speed: a tokenizer
 (`parser/lexer.rkt`) and a recursive-descent parser with one function to a rule

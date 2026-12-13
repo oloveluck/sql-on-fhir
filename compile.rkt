@@ -487,7 +487,8 @@
       (values alias (column-names paths))))
   (for ([src (in-list sources)])
     (define label (table-of (source-alias src)))
-    (when (or (member label said) (hash-has-key? own label) (hash-has-key? known label))
+    ;; (a table the caller knows under that name gives way: it may be this very view, compiled before)
+    (when (or (member label said) (hash-has-key? own label))
       (problem (source-tok src) "the table of `~a` would be named `~a`, which names another table here: give it another alias" (source-alias src) label)))
   (define status (let ([s (hash-ref (artifact-elements a) 'status #f)]) (if (string? s) s (hash-ref (default-elements (artifact-kind a)) 'status))))
   (define views
@@ -616,3 +617,71 @@
   (check-equal? (refusal "SELECT (SELECT UNION ALL SELECT), (SELECT) FROM Patient")
                 "1:35: a UNION ALL group comes last in its SELECT: write what follows before it, or wrap the group as (SELECT (… UNION ALL …))")
   (check-equal? (refusal "SELECT id FROM Patient.name") "1:23: unexpected member `.name`"))
+
+(module+ test
+  ;; ---- queries and SQL views ----
+  (define (artifacts text) (for/list ([r (in-list (sof->resources text))] #:when (sql-library? r)) (library->artifact r)))
+  (define (problem-of text)
+    (with-handlers ([exn:fail:diagnostic? (lambda (e) (define d (exn:fail:diagnostic-diagnostic e))
+                                            (list (loc-line (diagnostic-loc d)) (loc-column (diagnostic-loc d)) (diagnostic-message d)))])
+      (sof->resources text) #f))
+  (test-case "a query: its name, parameters, tables, elements and SQL, as the Library the IG defines"
+    (define q (car (artifacts "CREATE QUERY bp (who string 'the patient', since date)\n  WITH (title = 'BP', status = 'active')\n  USING t = 'http://x/ViewDefinition/t' 'a table'\nAS\nSELECT a,\n  b -- the second\nFROM t WHERE p = :who AND d >= :since")))
+    (check-equal? q (artifact 'query "bp" (hasheq 'title "BP" 'status "active")
+                              (list (param "who" "string" "the patient") (param "since" "date" #f))
+                              (list (dep "t" "http://x/ViewDefinition/t" "a table"))
+                              (list (content #f "SELECT a,\n  b -- the second\nFROM t WHERE p = :who AND d >= :since"))))
+    ;; a statement that says little is still a SQLQuery by the IG's profile: its type, the profile claimed, a draft
+    (define plain (car (sof->resources "CREATE QUERY AS SELECT 1")))
+    (check-equal? (hash-ref plain 'status) "draft")
+    (check-equal? (library-kind plain) 'query)
+    (check-false (hash-has-key? plain 'name))
+    (check-equal? (hash-ref (car (sof->resources "CREATE QUERY WITH (status = null, meta = null) AS SELECT 1")) 'status #f) #f))
+  (test-case "the SQL is the text as written: to its last token, or between quotes as it is"
+    (check-equal? (map content-sql (artifact-contents (car (artifacts "CREATE QUERY AS SELECT 'a;b'  ,  1 -- after\n; SELECT id FROM Patient"))))
+                  '("SELECT 'a;b'  ,  1"))
+    (check-equal? (artifact-contents (car (artifacts "CREATE SQL VIEW v AS \"-- first\nSELECT \\\"a b\\\", '\\\\' FROM t;\" DIALECT 'postgresql' AS SELECT 2")))
+                  (list (content #f "-- first\nSELECT \"a b\", '\\' FROM t;") (content "postgresql" "SELECT 2"))))
+  (test-case "a table the SQL names is found: a statement of the file, a table the caller knows"
+    (define text "CREATE VIEW patients AS SELECT id FROM Patient;\nCREATE VIEW unused AS SELECT id FROM Patient;\nCREATE SQL VIEW women WITH (url = 'http://w') AS SELECT id FROM patients;\nCREATE QUERY q USING patients = 'http://elsewhere' AS SELECT * FROM women JOIN patients USING (id) JOIN labs USING (id)")
+    (define rs (sof->resources text #:canonical "http://clinic.example" #:tables (hash "labs" "http://labs/ViewDefinition/labs")))
+    ;; a view another statement reads is said to be somewhere; one nothing reads is as it was written
+    (check-equal? (map (lambda (r) (hash-ref r 'url #f)) rs) '("http://clinic.example/ViewDefinition/patients" #f "http://w" #f))
+    (check-equal? (artifact-deps (library->artifact (caddr rs))) (list (dep "patients" "http://clinic.example/ViewDefinition/patients" #f)))
+    ;; what USING says is not looked for; the rest in the order the SQL names it
+    (check-equal? (artifact-deps (library->artifact (cadddr rs)))
+                  (list (dep "patients" "http://elsewhere" #f) (dep "women" "http://w" #f) (dep "labs" "http://labs/ViewDefinition/labs" #f)))
+    ;; a statement does not read itself, and a query is no table
+    (check-equal? (artifact-deps (car (artifacts "CREATE SQL VIEW v AS SELECT 1 AS v; CREATE QUERY q AS SELECT 1; CREATE QUERY r AS SELECT * FROM q"))) '()))
+  (test-case "resources as tables: a ViewDefinition derived for each, and SQL over them"
+    (define rs (sof->resources "CREATE QUERY sexes WITH (status = 'active') AS\nSELECT p.gender, count(*) AS n, max(p.name.family.first()) AS last\nFROM fhir.Patient p LEFT JOIN fhir.Encounter e ON e.subject.getReferenceKey(Patient) = p.getResourceKey()\nWHERE p.gender IS NOT NULL GROUP BY p.gender"))
+    (check-equal? (map (lambda (r) (hash-ref r 'resourceType)) rs) '("ViewDefinition" "ViewDefinition" "Library"))
+    (check-equal? (car rs)
+                  (hasheq 'resourceType "ViewDefinition" 'name "sexes_p" 'url "http://example.org/ViewDefinition/sexes_p" 'status "active" 'resource "Patient"
+                          'select (list (hasheq 'column (list (hasheq 'path "gender" 'name "gender") (hasheq 'path "name.family.first()" 'name "name_family_first")
+                                                              (hasheq 'path "getResourceKey()" 'name "getResourceKey"))))))
+    (define a (library->artifact (caddr rs)))
+    (check-equal? (map dep-label (artifact-deps a)) '("sexes_p" "sexes_e"))
+    (check-equal? (content-sql (car (artifact-contents a)))
+                  "SELECT p.\"gender\", count(*) AS n, max(p.\"name_family_first\") AS last\nFROM sexes_p p LEFT JOIN sexes_e e ON e.\"subject_getReferenceKey\" = p.\"getResourceKey\"\nWHERE p.\"gender\" IS NOT NULL GROUP BY p.\"gender\"")
+    ;; a table nothing is read of has its rows; a statement with no name is known by its number
+    (define counted (sof->resources "SELECT id FROM Patient; CREATE QUERY AS SELECT count(*) FROM fhir.Observation"))
+    (check-equal? (hash-ref (cadr counted) 'name) "q2_Observation")
+    (check-equal? (hash-ref (cadr counted) 'select) (list (hasheq 'column (list (hasheq 'path "getResourceKey()" 'name "id")))))
+    (check-equal? (content-sql (car (artifact-contents (library->artifact (caddr counted))))) "SELECT count(*) FROM q2_Observation AS Observation")
+    ;; SQL in quotes is taken as it stands
+    (check-equal? (length (sof->resources "CREATE QUERY AS \"SELECT p.id FROM fhir.Patient p\"")) 1))
+  (test-case "what is wrong is said where it is"
+    (check-equal? (problem-of "CREATE QUERY q AS\nSELECT * FROM t WHERE a = :since")
+                  '(2 1 "the SQL reads `:since`, which is no parameter of the query: declare it — CREATE QUERY q (since string)"))
+    (check-equal? (problem-of "CREATE SQL VIEW v AS SELECT :a") '(1 22 "the SQL reads `:a`: a SQL view takes no parameters (a query does: CREATE QUERY v (a string))"))
+    (check-equal? (problem-of "CREATE QUERY q (a text) AS SELECT :a") '(1 19 "`text` is no type of a parameter: string, integer, date, dateTime, boolean, decimal"))
+    (check-equal? (problem-of "CREATE QUERY q (a string, a date) AS SELECT :a") '(1 27 "the parameter `a` is declared twice"))
+    (check-equal? (problem-of "CREATE QUERY q USING `my table` = 'http://x' AS SELECT 1") '(1 22 "`my table` is no name a table takes in SQL: letters, digits and _, starting with a letter"))
+    (check-equal? (problem-of "CREATE QUERY q AS SELECT 1 DIALECT 'duckdb' AS SELECT 2 DIALECT 'duckdb' AS SELECT 3") '(1 65 "the SQL for duckdb is given twice"))
+    (check-equal? (problem-of "CREATE QUERY q AS DROP TABLE t") '(1 19 "the SQL is not one statement that reads: it begins SELECT, WITH or VALUES, and nothing follows a `;`"))
+    (check-equal? (problem-of "CREATE QUERY q WITH (parameter = []) AS SELECT 1")
+                  '(1 22 "`parameter` is not written in WITH (…): the statement itself says it (CREATE QUERY name (parameter type, …))"))
+    (check-equal? (car (problem-of "CREATE QUERY q AS SELECT p.id FROM fhir.Patient p JOIN fhir.Patient p ON 1 = 1")) 1)
+    (check-equal? (caddr (problem-of "CREATE VIEW q_p AS SELECT id FROM Patient; CREATE QUERY q AS SELECT p.id FROM fhir.Patient p"))
+                  "the table of `p` would be named `q_p`, which names another table here: give it another alias")))

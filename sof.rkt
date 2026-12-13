@@ -12,7 +12,7 @@
 ;;; by `raco sql-on-fhir run|compile`, and by `#lang sql-on-fhir` when the module is compiled.
 
 (require racket/contract racket/string
-         (only-in "compile.rkt" compile-sof compiled compiled? compiled-view compiled-loc)
+         (only-in "compile.rkt" compile-sof compiled compiled? compiled-view compiled-loc default-canonical)
          (only-in "definition.rkt" read-view)
          (only-in fhir/serialize/from-json from-json)
          (only-in fhir/result/result ok? err-error validation-error-message)
@@ -21,14 +21,16 @@
 
 (provide
  (contract-out
-  ;; read-sof : text [source] -> (Listof Compiled)   each statement's ViewDefinition (JSON) with where
-  ;; it begins; raises an exn:fail:diagnostic at the first problem of the text or of a view
-  [read-sof (->* (string?) (any/c) (listof compiled?))]
+  ;; read-sof : text [source] -> (Listof Compiled)   each statement's resource (JSON) with where it
+  ;; begins; raises an exn:fail:diagnostic at the first problem of the text or of a resource.
+  ;; #:canonical and #:tables are compile-sof's: where the file's resources are said to be, and
+  ;; the tables known besides the file's own.
+  [read-sof (->* (string?) (any/c #:canonical string? #:tables (hash/c string? string?)) (listof compiled?))]
   ;; source-text? : a file's text -> is it the source language (not JSON, not a module of forms)?
   [source-text? (-> string? boolean?)]))
 
-(define (read-sof text [source #f])
-  (define all (compile-sof text source))
+(define (read-sof text [source #f] #:canonical [base default-canonical] #:tables [known (hash)])
+  (define all (compile-sof text source #:canonical base #:tables known))
   (for ([c (in-list all)])
     (define (refuse fmt . args)
       (define msg (apply format fmt args))
