@@ -112,9 +112,9 @@
      "does not choose the FHIR version the data is read as (--fhir-version and the workspace do); a warning when the data is read as another")
    '("name" yes (operations.rkt $sql-export) ()
      "names the view's output in an export; held to be a name a database takes")
-   '(("url" "version") yes (operations.rkt stored-view-by-url) ()
+   '(("url" "version") yes (operations.rkt stored-by-canonical) ()
      "how `subjectCanonical` (url, or url|version) finds a view the data source holds")
-   '("id" yes (operations.rkt subject-view) ()
+   '("id" yes (operations.rkt subject-of) ()
      "how `subjectReference` (ViewDefinition/<id>) finds a view the data source holds")
    '("profile" unused #f ()
      "the profiles the view was written for: no resource is checked against them")
@@ -145,11 +145,11 @@
 ;; ---- $sql-run -------------------------------------------------------------------------------------
 (define sql-run
   (rows 'sql-run
-   '("subjectResource" yes (operations.rkt subject-view) ()
+   '("subjectResource" yes (operations.rkt subject-of) ()
      "the view itself, inline; applied as a procedure it is the subject: ($sql-run view #:_format \"csv\")")
-   '("subjectCanonical" yes (operations.rkt stored-view-by-url) ()
+   '("subjectCanonical" yes (operations.rkt stored-by-canonical) ()
      "a view the data source holds, by its url or url|version")
-   '("subjectReference" yes (operations.rkt subject-view) ()
+   '("subjectReference" yes (operations.rkt subject-of) ()
      "a view the data source holds, as ViewDefinition/<id>")
    '("resource" yes (operations.rkt view-data) ()
      "the data, inline (a Bundle is its entries); without it, the current data source's resources of the view's type")
@@ -169,18 +169,18 @@
      "a Binary, application/json: one array of objects")
    '("_format=csv" yes (operations.rkt rows->csv) ()
      "a Binary, text/csv (RFC 4180), the columns in the view's order; a list cell is its JSON text")
-   '("_format=fhir" yes (operations.rkt rows->parameters) ()
+   '("_format=fhir" yes (operations.rkt cell->part) ()
      "a Parameters resource, one `row` per row; a null cell is left out")
    '("_format=parquet" refused (operations.rkt unwritten-formats) ()
      "answered not-supported")
    '("header" yes (operations.rkt header?) ()
      "csv: false leaves the heading line out")
-   '("parameters" refused (operations.rkt refused-inputs) ()
-     "values for a SQLQuery's or SQLView's parameters; a ViewDefinition declares none: answered invalid")
+   '("parameters" yes (operations.rkt parameter-values) ()
+     "values for the parameters a SQLQuery declares, each under the value[x] of its declared type and bound to its `:name`, never spliced into the SQL; for a ViewDefinition, which declares none, answered invalid")
    '("source" refused (operations.rkt refused-inputs) ()
      "another place to read the data from: answered not-supported (the data is the data source's, or `resource`)")
-   '("context" unused #f ()
-     "resources a query may draw on: nothing to say of a ViewDefinition")))
+   '("context" yes (query.rkt resolved-graph) ()
+     "ViewDefinitions and SQLViews supplied with the call: a dependency is resolved among them first, by url (and version, where it pins one); one with no url, two of one url, and one no dependency reached are answered invalid")))
 
 (define sql-run-answers
   (rows 'sql-run-answers
@@ -192,12 +192,12 @@
   (rows 'sql-export
    '("subject" yes (operations.rkt subject-inputs) ()
      "one view to a subject, every one run before the call answers")
-   '(("subject.subjectResource" "subject.subjectCanonical" "subject.subjectReference") yes (operations.rkt subject-view) ()
+   '(("subject.subjectResource" "subject.subjectCanonical" "subject.subjectReference") yes (operations.rkt subject-of) ()
      "the view, as for $sql-run: inline, by canonical, or by reference")
    '("subject.name" yes (operations.rkt $sql-export) ()
      "the name of that view's output; else the view's own name; two outputs of one name are refused")
-   '("subject.parameters" refused (operations.rkt refused-inputs) ()
-     "as for $sql-run: a ViewDefinition declares none")
+   '("subject.parameters" yes (operations.rkt parameter-values) ()
+     "as for $sql-run, for that subject alone")
    '(("patient" "group" "_since") yes (operations.rkt view-data) ()
      "as for $sql-run, for every subject")
    '("_format" yes (operations.rkt $sql-export) ()
@@ -214,8 +214,8 @@
      "handed back in the answer")
    '("source" refused (operations.rkt refused-inputs) ()
      "answered not-supported")
-   '("context" unused #f ()
-     "nothing to say of a ViewDefinition")))
+   '("context" yes (operations.rkt job-context!) ()
+     "supplied artifacts for the job as a whole: read before held ones by every subject; one that no subject's dependencies reach is answered invalid")))
 
 (define sql-export-answers
   (rows 'sql-export-answers
@@ -396,11 +396,27 @@
    '("learn://sql-on-fhir" own (workspace.rkt guide) ()
      "guide.md, the format for agents")))
 
+;; ---- the IG's Libraries of SQL -------------------------------------------------------------------------
+(define the-libraries
+  (rows 'library
+   '("SQLQuery" yes (library.rkt library->artifact) ()
+     "a Library of SQL over tables, with parameters: read as data and written back the same (the IG's five examples are); the subject of $sql-run and $sql-export")
+   '("SQLView" yes (query.rkt run-artifact) ()
+     "a Library of SQL other queries select from, with no parameters: its SQL is asked of its own tables and the answer is a table of the query that names it")
+   '("sql-text" yes (library.rkt artifact->library) ()
+     "the readable copy of a content's SQL: written beside every `data`, and a Library whose copy says other text than its data is refused")
+   '("relatedArtifact" yes (query.rkt resolved-graph) ()
+     "a dependency: `label` the table's name in the SQL, `resource` the canonical of a ViewDefinition (a leaf) or a SQLView (with dependencies of its own); resolved once a run, a table made once; a view that depends on itself is refused")
+   '("parameter" yes (query.rkt asked) ()
+     "a declared parameter, written :name in the SQL; a :name the Library does not declare is refused, one given no value is null")
+   '("content" yes (query.rkt chosen-sql) ()
+     "the SQL: the content in this engine's dialect (application/sql;dialect=sqlite), else the one in no dialect; neither, and the Library is refused, not translated; one statement that reads")
+   '("annotated .sql files" yes (annotations.rkt annotated-sql->artifact) ()
+     "the IG's `@key: value` comments (@name @title @description @version @status @author @publisher @param @relatedDependency): a .sql file built into its SQLQuery as the IG's builders must, and a query written back as such a file")))
+
 ;; ---- not done -------------------------------------------------------------------------------------
 (define not-done
   (rows 'not-done
-   '("SQLQuery and SQLView" refused (operations.rkt subject-view) ()
-     "the IG's Libraries of SQL over views (and its sql-text extension): a Library as the subject is answered not-supported")
    '("an asynchronous export" no #f ()
      "a job that is started, polled at its location and cancelled: $sql-export runs every view before it answers")
    '("ShareableViewDefinition and TabularViewDefinition" no #f ()
@@ -419,6 +435,7 @@
         (table 'sql-run-answers "$sql-run answers" "")
         (table 'sql-export "$sql-export takes" "the inputs of the IG's operation that runs several views; `subject.x` is a part of `subject`")
         (table 'sql-export-answers "$sql-export answers" "")
+        (table 'library "SQL queries and SQL views" "the IG's two Libraries of SQL over tables: a query with parameters, a view other queries select from")
         (table 'refusals "What refuses a view" "each an error with its reason: an OperationOutcome from an operation, exit status 1 from the command")
         (table 'warnings "What is said beside the rows" "the table is printed all the same; the command writes these on standard error")
         (table 'run "From the command line" "")
@@ -429,7 +446,7 @@
 
 ;; features : (Listof Feature)   every row, table by table
 (define features
-  (append the-view in-a-path sql-run sql-run-answers sql-export sql-export-answers
+  (append the-view in-a-path sql-run sql-run-answers sql-export sql-export-answers the-libraries
           refusals warnings ways-to-run the-source from-racket in-a-workspace not-done))
 
 ;; features-of : area -> (Listof Feature)
@@ -500,4 +517,4 @@
   (check-true (string-contains? text "  yes      select.forEach\n           one row for each item of the path; no item, no row\n           [view.rkt `sel-rows`; suite: foreach]\n"))
   (check-false (string-contains? (features->text (features-of 'path)) "$sql-run takes"))
   (check-equal? (hash-ref (car (features->jsexpr (features-of 'path))) 'definition) "eval-expr")
-  (check-equal? (hash-ref (car (features->jsexpr (features-of 'not-done))) 'state) "refused"))
+  (check-equal? (hash-ref (car (features->jsexpr (features-of 'not-done))) 'state) "no"))

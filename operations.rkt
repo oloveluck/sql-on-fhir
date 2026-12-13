@@ -12,23 +12,30 @@
 ;;; (features.rkt lists every parameter of the two definitions with what is done with it here.)
 ;;;
 ;;; $sql-run per the OperationDefinition:
-;;;   view   : exactly one of subjectResource (inline; the subject), subjectCanonical (url[|version])
-;;;            or subjectReference ("ViewDefinition/id"), the latter two from `current-data-source`.
-;;;            A ViewDefinition only: a Library (the specification's SQLQuery, SQLView) is
-;;;            `not-supported`, and so `parameters` (a Library's) is refused as the definition says.
+;;;   subject: exactly one of subjectResource (inline; the subject), subjectCanonical (url[|version])
+;;;            or subjectReference ("ViewDefinition/id", "Library/id"), the latter two from what the
+;;;            caller holds (`current-held-artifacts`) and `current-data-source`. A ViewDefinition,
+;;;            or a Library that is a SQLQuery or a SQLView (library.rkt): its SQL is run over the
+;;;            tables its dependencies resolve to (query.rkt), `context` the artifacts supplied
+;;;            with the call, `parameters` the values of the parameters it declares. For a
+;;;            ViewDefinition `parameters` is refused, as the definition says, and so is a
+;;;            `context` entry (a view depends on nothing); for a Library, `resource` is.
 ;;;   data   : the inline `resource` inputs (Bundles unwrapped), else the data source's resources of
 ;;;            the view's type; `patient` keeps those patients' resources (and the Patients), `group`
 ;;;            those of the groups' members — either must resolve —, `_since` those whose
 ;;;            meta.lastUpdated is after it; `_limit` caps the rows. `source` (an external data
-;;;            source) is `not-supported`; `context` has nothing to say of a ViewDefinition.
+;;;            source) is `not-supported`. Where the subject is a Library, the same narrowing is
+;;;            of the resources its views read.
 ;;;   output : `_format` ndjson (default) | json | csv (`header`, default true) as a Binary; fhir as a
-;;;            Parameters (one `row` per row); parquet is not supported
+;;;            Parameters (one `row` per row; a query's cell by its column's SQL type, the IG's
+;;;            "SQL to FHIR type mapping"); parquet is not supported
 ;;; $sql-export runs every `subject` now and returns the completed manifest, one `output` per subject
 ;;; (named by the subject's `name` part, else the view's name) with its result inline as a Binary
 ;;; (no job store, no polling); `_format=fhir` is refused, as the definition says.
 
-(require racket/contract racket/list racket/string racket/match json net/base64
+(require racket/contract racket/list racket/string racket/match racket/lazy-require json net/base64
          fhir/operation fhir/data-source
+         "library.rkt"
          (only-in sql-on-fhir/model/operations sql-run-definition sql-export-definition)
          (only-in "view.rkt" eval-view view-columns exn:fail:view?)
          (only-in "definition.rkt" read-view)
@@ -36,6 +43,9 @@
          (only-in fhir/result/result ok? ok-value)
          (only-in fhir/serialize/lenient node-drops)
          (only-in fhirpath/temporal-ops parse-fp-datetime moment-compare))
+;; the query runner brings the database library: loaded when a Library is first run
+(lazy-require ["query.rkt" (run-artifact dependencies table-data column column-name column-type result-columns result-rows
+                                         exn:fail:query? exn:fail:query-kind fhir-sql-type sql-value-key)])
 
 (provide
  (contract-out
@@ -52,6 +62,9 @@
   [read-log? (-> any/c boolean?)]
   [read-log-count (-> read-log? exact-nonnegative-integer?)]
   [read-log-reads (-> read-log? (listof (cons/c hash? (or/c list? 'unreadable))))]
+  ;; ViewDefinitions and Libraries the caller holds beside the data source's (a file's own
+  ;; statements): a dependency and a subject named by canonical are looked for here first
+  [current-held-artifacts (parameter/c (listof hash?))]
   ;; a ViewDefinition over the data source (or the resources given) -> its rows, each a hash column -> value
   [view-rows (->* (hash?) ((or/c #f (listof hash?))) (listof hash?))]
   ;; the output formats over eval-view's rows (a Row is an ordered (listof (cons column jsexpr)))
@@ -97,36 +110,43 @@
     (cons (car e) d)))
 (define current-read-log (make-parameter #f))
 
-;; subject-view : Inputs -> ViewDefinition jsexpr   the view named by the inputs: inline (the
-;; subject), by canonical, or by reference. A Library (the specification's SQLQuery and SQLView) is
-;; a subject this implementation does not run.
-(define (subject-view in)
+;; subject-of : Inputs -> ViewDefinition | Library   the subject the inputs name: inline, by
+;; canonical, or by reference. A Library must be one of the IG's two (a SQLQuery, a SQLView).
+(define (subject-of in)
   (define inline (input in "subjectResource"))
   (define canonical (input in "subjectCanonical"))
   (define reference (input in "subjectReference"))
   (define given (length (filter values (list inline canonical reference))))
+  (when (zero? given)
+    (operation-error "required" "a subject is needed: one of subjectResource, subjectCanonical and subjectReference"))
   (unless (= given 1)
     (operation-error "invalid" "exactly one of subjectResource, subjectCanonical and subjectReference is needed; got ~a" given))
-  (define view
+  (define subject
     (cond
       [inline inline]
-      [canonical (or (stored-view-by-url canonical)
-                     (operation-error "not-found" "no ViewDefinition with canonical ~a in the data source" canonical))]
+      [canonical (or (stored-by-canonical canonical)
+                     (operation-error "not-found" "no ViewDefinition or Library with canonical ~a is held or in the data source" canonical))]
       [else
        (define ref (reference-text reference))
-       (define m (regexp-match #px"^(?:.*/)?ViewDefinition/([^/]+)$" ref))
-       (or (and m ((data-source-read (current-data-source)) "ViewDefinition" (cadr m)))
+       (define m (regexp-match #px"^(?:.*/)?(ViewDefinition|Library)/([^/]+)$" ref))
+       (or (and m ((data-source-read (current-data-source)) (cadr m) (caddr m)))
            (operation-error "not-found" "cannot resolve subjectReference ~a" ref))]))
-  (when (equal? (hash-ref view 'resourceType #f) "Library")
-    (operation-error "not-supported" "the subject is a Library: a SQLQuery or SQLView is not run, a ViewDefinition is"))
-  view)
-;; stored-view-by-url : canonical -> ViewDefinition | #f   the data source's view of that url (and
-;; version, when the canonical pins one)
-(define (stored-view-by-url canonical)
+  (unless (or (equal? (hash-ref subject 'resourceType #f) "ViewDefinition") (sql-library? subject))
+    (operation-error "invalid" "the subject is neither a ViewDefinition nor a SQLQuery or SQLView (a Library of one of those two types)"))
+  subject)
+;; current-held-artifacts : what the caller holds beside the data source
+(define current-held-artifacts (make-parameter '()))
+;; held-artifact : url version|#f -> ViewDefinition | Library | #f   of that url (and version, when
+;; one is asked): among what the caller holds, else in the data source
+(define (held-artifact url version)
+  (define (is? r) (and (equal? (hash-ref r 'url #f) url) (or (not version) (equal? (hash-ref r 'version #f) version))))
+  (or (findf is? (current-held-artifacts))
+      (for/or ([type (in-list '("ViewDefinition" "Library"))])
+        (findf is? ((data-source-all (current-data-source)) type)))))
+;; stored-by-canonical : canonical -> ViewDefinition | Library | #f   (url, or url|version)
+(define (stored-by-canonical canonical)
   (define parts (string-split canonical "|"))
-  (findf (lambda (v) (and (equal? (hash-ref v 'url #f) (car parts))
-                          (or (null? (cdr parts)) (equal? (hash-ref v 'version #f) (cadr parts)))))
-         ((data-source-all (current-data-source)) "ViewDefinition")))
+  (held-artifact (car parts) (and (pair? (cdr parts)) (cadr parts))))
 ;; reference-text : Reference | string -> string   "Patient/p1"
 (define (reference-text r) (if (hash? r) (hash-ref r 'reference "") r))
 
@@ -134,12 +154,21 @@
 ;; refused when given, not ignored, each with the OperationOutcome code and the reason:
 ;; `parameters` belong to a SQLQuery or SQLView (the definition: rejected for a ViewDefinition),
 ;; `source` names data this implementation cannot reach
+;; A Refusal is (list input code message): an input that is refused whenever it is given.
 (define refused-inputs
-  '(("parameters" "invalid" "`parameters` are a SQLQuery's or SQLView's: a ViewDefinition declares none")
-    ("source" "not-supported" "`source` is not supported: the data is the data source's, or the `resource` inputs")))
-;; refuse-unheld! : Inputs -> void   an operation's inputs, or one `subject`'s
-(define (refuse-unheld! in)
-  (for ([r (in-list refused-inputs)])
+  '(("source" "not-supported" "`source` is not supported: the data is the data source's, or the `resource` inputs")))
+;; … and those refused for one kind of subject (the definition's error table)
+(define refused-of-a-view
+  '(("parameters" "invalid" "`parameters` are a SQLQuery's or SQLView's: a ViewDefinition declares none")))
+(define refused-of-a-library
+  '(("resource" "invalid" "`resource` is for a ViewDefinition: a SQLQuery or SQLView reads the tables of its dependencies")))
+;; refuse-unheld! : Inputs [subject] -> void   an operation's inputs, or one `subject`'s; with the
+;; subject, also what is refused of its kind
+(define (refuse-unheld! in [subject #f])
+  (for ([r (in-list (append refused-inputs
+                            (cond [(not subject) '()]
+                                  [(sql-library? subject) refused-of-a-library]
+                                  [else refused-of-a-view])))])
     (when (pair? (hash-ref in (car r) '()))
       (operation-error (cadr r) "~a" (caddr r)))))
 
@@ -219,10 +248,6 @@
             (for/list ([r (in-list rows)])
               (string-join (for/list ([c (in-list cols)]) (csv-field (cond [(assq c r) => cdr] [else 'null]))) ","))))
   (string-append (string-join lines "\r\n") (if (null? lines) "" "\r\n")))
-(define (rows->parameters rows)
-  (hasheq 'resourceType "Parameters"
-          'parameter (for/list ([r (in-list rows)])
-                       (hasheq 'name "row" 'part (filter-map cell->part r)))))
 (define (cell->part cell)
   (match-define (cons col v) cell)
   (define name (symbol->string col))
@@ -236,35 +261,154 @@
   (hasheq 'resourceType "Binary" 'contentType content-type
           'data (bytes->string/utf-8 (base64-encode (string->bytes/utf-8 body) #""))))
 
+;; An Answer is (answer columns rows part): a table to be written —
+;;   columns : (listof symbol)   in order
+;;   rows    : (listof Row)
+;;   part    : (cons column cell) -> Parameters part | #f   a cell as `_format=fhir` writes it
+(struct answer (columns rows part))
+
 ;; A Format is (list name writer export?): an output format by its `_format` code;
-;;   writer  : View-node (Listof Row) header? -> resource   the table as the resource answered
+;;   writer  : Answer header? -> resource   the table as the resource answered
 ;;   export? : whether $sql-export writes it too (an export writes files)
 ;; formats : (Listof Format)   the formats written. The IG's code system has one more, in
 ;; `unwritten-formats`: a code in neither is no format.
 (define formats
-  (list (list "ndjson" (lambda (v rows header?) (binary "application/x-ndjson" (rows->ndjson rows))) #t)
-        (list "json" (lambda (v rows header?) (binary "application/json" (rows->json rows))) #t)
-        (list "csv" (lambda (v rows header?) (binary "text/csv" (rows->csv (view-columns v) rows #:header? header?))) #t)
-        (list "fhir" (lambda (v rows header?) (rows->parameters rows)) #f)))
+  (list (list "ndjson" (lambda (a header?) (binary "application/x-ndjson" (rows->ndjson (answer-rows a)))) #t)
+        (list "json" (lambda (a header?) (binary "application/json" (rows->json (answer-rows a)))) #t)
+        (list "csv" (lambda (a header?) (binary "text/csv" (rows->csv (answer-columns a) (answer-rows a) #:header? header?))) #t)
+        (list "fhir" (lambda (a header?)
+                       (hasheq 'resourceType "Parameters"
+                               'parameter (for/list ([r (in-list (answer-rows a))])
+                                            (hasheq 'name "row" 'part (filter-map (answer-part a) r)))))
+              #f)))
 (define default-format "ndjson")
 ;; unwritten-formats : (Listof (cons name message))   formats of the IG this implementation does not write
 (define unwritten-formats
   '(("parquet" . "parquet output is not supported")))
 
-;; run : view-jsexpr inputs format -> resource   one view, formatted
-(define (run view in fmt #:limit [limit #f] #:header? [header? #t])
+;; view-rows-over : ViewDefinition Inputs -> (values typed-view (listof Row))   the view over the
+;; data the inputs select. What the engine refuses of the view itself (a path that is not
+;; FHIRPath, unionAll branches of different columns) is an invalid view; a view that fails on the
+;; data (a column with several values and no `collection`) is the operation's error — each an
+;; OperationOutcome, not a crash
+(define (view-rows-over view in)
   (define v (typed-view view))
-  ;; what the engine refuses of the view itself (a path that is not FHIRPath, unionAll branches of
-  ;; different columns) is an invalid view; a view that fails on the data (a column with several
-  ;; values and no `collection`) is the operation's error — each an OperationOutcome, not a crash
   (define (engine-message e) (regexp-replace #rx"^eval-view: " (exn-message e) ""))
-  (define rows-all
-    (with-handlers ([exn:fail:view? (lambda (e) (operation-error "invalid" "not a valid ViewDefinition: ~a" (engine-message e)))]
-                    [(lambda (e) (and (exn:fail? e) (not (exn:fail:operation? e))))
-                     (lambda (e) (operation-error "processing" "~a" (engine-message e)))])
-      (eval-view v (filter-map typed-resource (view-data in view)))))
-  (define rows (if (and (exact-integer? limit) (>= limit 0)) (take rows-all (min limit (length rows-all))) rows-all))
-  (cond [(assoc fmt formats) => (lambda (f) ((cadr f) v rows header?))]
+  (values v
+          (with-handlers ([exn:fail:view? (lambda (e) (operation-error "invalid" "not a valid ViewDefinition: ~a" (engine-message e)))]
+                          [(lambda (e) (and (exn:fail? e) (not (exn:fail:operation? e))))
+                           (lambda (e) (operation-error "processing" "~a" (engine-message e)))])
+            (eval-view v (filter-map typed-resource (view-data in view))))))
+
+;; ---- a Library as the subject -------------------------------------------------------------------
+;; column-types : ViewDefinition -> (hash name type)   the type each column of the view states
+;; (a column that holds a list states none here: its cell is the list, as JSON)
+(define (column-types view)
+  (let walk ([selects (hash-ref view 'select '())] [h (hash)])
+    (for/fold ([h h]) ([s (in-list (if (list? selects) selects '()))] #:when (hash? s))
+      (define own
+        (for/fold ([h h]) ([c (in-list (let ([cs (hash-ref s 'column '())]) (if (list? cs) cs '())))] #:when (hash? c))
+          (if (and (hash-ref c 'type #f) (not (eq? (hash-ref c 'collection #f) #t)))
+              (hash-set h (hash-ref c 'name "") (hash-ref c 'type))
+              h)))
+      (walk (hash-ref s 'unionAll '()) (walk (hash-ref s 'select '()) own)))))
+
+;; view-table : ViewDefinition Inputs -> Table   a dependency's rows, as the query runner takes them
+(define (view-table view in)
+  (define-values (v rows) (view-rows-over view in))
+  (define names (view-columns v))
+  (define types (column-types view))
+  (table-data (for/list ([n (in-list names)]) (column (symbol->string n) (fhir-sql-type (hash-ref types (symbol->string n) #f))))
+              (for/list ([row (in-list rows)])
+                (for/list ([n (in-list names)]) (let ([c (assq n row)]) (if c (cdr c) 'null))))))
+
+;; parameter-values : Artifact Inputs -> (hash name value)   the values `parameters` gives, each
+;; under the `value[x]` of the type its parameter declares (the SQLQuery profile, "Parameter Types")
+(define (parameter-values a in)
+  (define given (input in "parameters"))
+  (define declared (artifact-params a))
+  (for/hash ([p (in-list (if (hash? given) (let ([ps (hash-ref given 'parameter '())]) (if (list? ps) ps '())) '()))])
+    (define name (hash-ref p 'name #f))
+    (define d (findf (lambda (d) (equal? (param-name d) name)) declared))
+    (unless d
+      (operation-error "invalid" "`parameters`: the subject declares no parameter `~a`~a" name
+                       (if (null? declared) "" (format " (it declares ~a)" (string-join (map param-name declared) ", ")))))
+    (define type (param-type d))
+    (define key (string->symbol (string-append "value" (string-upcase (substring type 0 1)) (substring type 1))))
+    (unless (hash-has-key? p key)
+      (operation-error "invalid" "`parameters`: `~a` is declared ~a: give its value as ~a" name type key))
+    (values name (hash-ref p key))))
+
+;; typed-part : Column -> ((cons name cell) -> part | #f)   a query's cell as `_format=fhir` writes
+;; it: by the SQL type its column declares (the IG's table), else by the value
+(define (typed-part types)
+  (lambda (cell)
+    (match-define (cons col v) cell)
+    (define name (symbol->string col))
+    (define key
+      (cond [(sql-value-key (hash-ref types col #f)) => values]
+            [(boolean? v) 'valueBoolean]
+            [(exact-integer? v) (if (<= (- (expt 2 31)) v (sub1 (expt 2 31))) 'valueInteger 'valueInteger64)]
+            [(real? v) 'valueDecimal]
+            [else 'valueString]))
+    (and (not (eq? v 'null))
+         (hasheq 'name name key (cond [(eq? key 'valueInteger64) (format "~a" v)]
+                                      [(memq key '(valueString valueDate valueDateTime valueInstant valueTime)) (format "~a" v)]
+                                      [else v])))))
+
+;; library-answer : Library Inputs limit -> Answer   a SQLQuery or SQLView run (query.rkt), its
+;; failures as the operation's outcomes
+(define (library-answer library in limit)
+  (define a (with-handlers ([exn:fail:artifact? (lambda (e) (operation-error "invalid" "~a" (exn-message e)))])
+              (library->artifact library)))
+  (define codes '((not-found . "not-found") (context . "invalid") (invalid . "invalid") (parameters . "invalid")))
+  (define r
+    (with-handlers ([exn:fail:query? (lambda (e) (operation-error (cdr (assq (exn:fail:query-kind e) codes)) "~a" (exn-message e)))])
+      (run-artifact a
+                    #:resolve held-artifact
+                    #:context (filter hash? (hash-ref in "context" '()))
+                    #:table (lambda (view) (view-table view in))
+                    #:parameters (parameter-values a in)
+                    #:limit (and (exact-integer? limit) (>= limit 0) limit))))
+  (define cols (for/list ([c (in-list (result-columns r))]) (string->symbol (column-name c))))
+  (answer cols
+          (for/list ([row (in-list (result-rows r))]) (map cons cols row))
+          (typed-part (for/hasheq ([c (in-list (result-columns r))]) (values (string->symbol (column-name c)) (column-type c))))))
+
+;; view-answer : ViewDefinition Inputs limit -> Answer
+(define (view-answer view in limit)
+  (for ([c (in-list (filter hash? (hash-ref in "context" '())))])
+    (operation-error "invalid" "`context`: ~a is no dependency of the subject (a ViewDefinition depends on nothing)"
+                     (or (hash-ref c 'url #f) "an artifact with no url")))
+  (define-values (v rows-all) (view-rows-over view in))
+  (answer (view-columns v)
+          (if (and (exact-integer? limit) (>= limit 0)) (take rows-all (min limit (length rows-all))) rows-all)
+          cell->part))
+
+;; job-context! : (listof resource) (listof subject) -> void   an export's supplied artifacts held
+;; to the definition's rules for the job as a whole: each has a url, no two share one, and each
+;; is a dependency some subject reaches (supplied artifacts are read before held ones)
+(define (job-context! context subjects)
+  (unless (null? context)
+    (for ([c (in-list context)])
+      (unless (string? (hash-ref c 'url #f))
+        (operation-error "invalid" "`context`: a supplied artifact has no url: nothing can depend on it")))
+    (cond [(check-duplicates (map (lambda (c) (hash-ref c 'url)) context))
+           => (lambda (u) (operation-error "invalid" "`context`: two supplied artifacts have the url ~a" u))])
+    (define reached
+      (parameterize ([current-held-artifacts (append context (current-held-artifacts))])
+        (for*/list ([s (in-list subjects)] #:when (sql-library? s)
+                    [d (in-list (with-handlers ([exn:fail:query? (lambda (e) '())]
+                                                [exn:fail:artifact? (lambda (e) '())])
+                                  (dependencies (library->artifact s) held-artifact)))])
+          (car (string-split (car d) "|")))))
+    (for ([c (in-list context)] #:unless (member (hash-ref c 'url) reached))
+      (operation-error "invalid" "`context`: ~a is no dependency of any subject" (hash-ref c 'url)))))
+
+;; run : ViewDefinition | Library, inputs, format -> resource   one subject, formatted
+(define (run subject in fmt #:limit [limit #f] #:header? [header? #t])
+  (define a (if (sql-library? subject) (library-answer subject in limit) (view-answer subject in limit)))
+  (cond [(assoc fmt formats) => (lambda (f) ((cadr f) a header?))]
         [(assoc fmt unwritten-formats) => (lambda (u) (operation-error "not-supported" "~a" (cdr u)))]
         [else (operation-error "invalid" "unknown _format ~a" fmt)]))
 
@@ -282,8 +426,9 @@
   (make-operation
    sql-run-definition #:subject "subjectResource"
    (lambda (in _)
-     (refuse-unheld! in)
-     (run (subject-view in) in (input in "_format" default-format) #:limit (input in "_limit") #:header? (header? in)))))
+     (define subject (subject-of in))
+     (refuse-unheld! in subject)
+     (run subject in (input in "_format" default-format) #:limit (input in "_limit") #:header? (header? in)))))
 
 ;; subject-inputs : a `subject` repetition -> Inputs   its parts (name, subjectResource |
 ;; subjectCanonical | subjectReference); applied as a procedure, a subject may be the view itself, a
@@ -304,8 +449,13 @@
        (operation-error "invalid" "_format=~a is $sql-run's: an export writes files (csv, ndjson or json)" fmt))
      (refuse-unheld! in)
      (define subjects (map subject-inputs (hash-ref in "subject" '())))
-     (for-each refuse-unheld! subjects)
-     (define views (map subject-view subjects))
+     (define views (map subject-of subjects))
+     (for-each refuse-unheld! subjects views)
+     ;; `context` is the JOB's: one set of supplied artifacts for every subject's dependencies,
+     ;; each of which some subject must reach (operations-common, "Supporting artifacts")
+     (define context (filter hash? (hash-ref in "context" '())))
+     (job-context! context views)
+     (define job (hash-remove in "context"))
      ;; an output is named by its subject's `name`, else the view's own, else a generated one; the
      ;; definition: names are unique across the job
      (define names (for/list ([s (in-list subjects)] [v (in-list views)] [i (in-naturals 1)])
@@ -313,11 +463,15 @@
      (cond [(check-duplicates names)
             => (lambda (n) (operation-error "invalid" "two subjects would be the output ~s: give one a `name` of its own" n))])
      (define outputs
-       (for/list ([v (in-list views)] [name (in-list names)])
+       (for/list ([v (in-list views)] [s (in-list subjects)] [name (in-list names)])
          (hasheq 'name "output"
                  'part (list (hasheq 'name "name" 'valueString name)
                              (hasheq 'name "location" 'valueUri (format "urn:sql-export:~a" name))
-                             (hasheq 'name "result" 'resource (run v in fmt #:header? (header? in)))))))
+                             ;; a subject's own `parameters` are its own; the rest is the job's
+                             (hasheq 'name "result"
+                                     'resource (parameterize ([current-held-artifacts (append context (current-held-artifacts))])
+                                                 (run v (hash-set job "parameters" (hash-ref s "parameters" '()))
+                                                      fmt #:header? (header? in))))))))
      (set-box! export-counter (add1 (unbox export-counter)))
      (define id (format "export-~a" (unbox export-counter)))
      (define (echoed name key) (let ([v (input in name)]) (if v (list (hasheq 'name name key v)) '())))
@@ -431,7 +585,7 @@
   (define (not-a-format names) (filter (lambda (n) (not (regexp-match? #rx"^_format=" n))) names))
   (check-equal? (not-a-format (rows-in 'sql-run 'refused)) (sort (map car refused-inputs) string<?))
   (check-equal? (not-a-format (rows-in 'sql-export 'refused))
-                (sort (list "source" "subject.parameters") string<?))            ; each subject's inputs are held too
+                (sort (map car refused-inputs) string<?))
   ;; ---- what the definitions of the operations say, held -------------------------------------------
   (define (code-of thunk) (with-handlers ([exn:fail:operation? (lambda (e) (hash-ref (car (hash-ref (exn:fail:operation-outcome e) 'issue)) 'code))]) (thunk) 'ran))
   (define obs (for/list ([id (in-list '("o1" "o2" "o3"))] [patient (in-list '("p1" "p2" "p3"))])
@@ -456,7 +610,7 @@
     ;; are said to be unsupported (they were ignored, and a Library read as a broken view)
     (check-equal? (code-of (lambda () ($sql-run obs-view #:parameters (hasheq 'resourceType "Parameters")))) "invalid")
     (check-equal? (code-of (lambda () ($sql-run obs-view #:source "s3://bucket"))) "not-supported")
-    (check-equal? (code-of (lambda () ($sql-run (hasheq 'resourceType "Library" 'status "active")))) "not-supported")
+    (check-equal? (code-of (lambda () ($sql-run (hasheq 'resourceType "Library" 'status "active")))) "invalid")
     (check-equal? (code-of (lambda () ($sql-export #:subject (list obs-view) #:source "s3://bucket"))) "not-supported")
     ;; `_since` orders instants, whatever their zone offsets: 23:30 at -05:00 is after midnight UTC
     ;; of the next day (as text it sorted before it)
@@ -484,3 +638,118 @@
     (let ([log (make-read-log)])
       (check-equal? (length (parameterize ([current-read-log log]) (view-rows obs-view (append pts obs)))) 3)
       (check-equal? (read-log-count log) 3))))
+
+(module+ test
+  ;; ---- a Library as the subject: the IG's SQLQuery and SQLView, run ---------------------------------
+  (require (only-in "annotations.rkt" annotated-sql->artifact))
+  (let ()
+    (define people
+      (list (hasheq 'resourceType "Patient" 'id "p1" 'active #t 'birthDate "1980" 'name (list (hasheq 'family "Ng")))
+            (hasheq 'resourceType "Patient" 'id "p2" 'active #f 'birthDate "1990-02-01" 'name (list (hasheq 'family "Oduya")))
+            (hasheq 'resourceType "Patient" 'id "p3" 'active #t 'name (list (hasheq 'family "Silva"))
+                    'address (list (hasheq 'city "Leeds") (hasheq 'city "York")))
+            (hasheq 'resourceType "Patient" 'id "p1b" 'active #t 'address (list (hasheq 'city "Leeds")))))
+    (define patient-view
+      (hasheq 'resourceType "ViewDefinition" 'name "patient_view" 'status "active" 'resource "Patient"
+              'url "https://example.org/ViewDefinition/patient_view"
+              'select (list (hasheq 'column (list (hasheq 'name "id" 'path "getResourceKey()")
+                                                  (hasheq 'name "name" 'path "name.family.first()" 'type "string")
+                                                  (hasheq 'name "active" 'path "active" 'type "boolean")
+                                                  (hasheq 'name "birth_date" 'path "birthDate" 'type "date"))))))
+    (define address-view
+      (hasheq 'resourceType "ViewDefinition" 'name "patient_address_view" 'status "active" 'resource "Patient"
+              'url "https://example.org/ViewDefinition/patient_address_view"
+              'select (list (hasheq 'column (list (hasheq 'name "patient_id" 'path "getResourceKey()"))
+                                    'select (list (hasheq 'forEach "address"
+                                                          'column (list (hasheq 'name "city" 'path "city"))))))))
+    ;; the IG's own SQLView and the SQLQuery over it, as its package publishes them (their SQL here)
+    (define active-view
+      (artifact->library
+       (artifact 'view "ActivePatientsView" (hasheq 'url "http://hl7.org/fhir/uv/sql-on-fhir/Library/ActivePatientsView" 'id "ActivePatientsView") '()
+                 (list (dep "patient_view" "https://example.org/ViewDefinition/patient_view" #f))
+                 (list (content #f "SELECT patient_view.id AS patient_id, patient_view.name AS patient_name, patient_view.birth_date FROM patient_view WHERE patient_view.active = true")))))
+    (define addresses-query
+      (artifact->library
+       (artifact 'query "ActivePatientAddressesQuery" (hasheq 'url "http://example.org/Library/addresses" 'id "addresses")
+                 (list (param "city" "string" #f))
+                 (list (dep "active_patients" "http://hl7.org/fhir/uv/sql-on-fhir/Library/ActivePatientsView" #f)
+                       (dep "patient_address_view" "https://example.org/ViewDefinition/patient_address_view" #f))
+                 (list (content #f (string-append "SELECT active_patients.patient_id, active_patients.patient_name, active_patients.birth_date, patient_address_view.city\n"
+                                                  "FROM active_patients JOIN patient_address_view ON active_patients.patient_id = patient_address_view.patient_id\n"
+                                                  "WHERE patient_address_view.city = :city ORDER BY 1"))))))
+    (define (city v) (hasheq 'resourceType "Parameters" 'parameter (list (hasheq 'name "city" 'valueString v))))
+    (define (code-of thunk)
+      (with-handlers ([exn:fail:operation? (lambda (e) (hash-ref (car (hash-ref (exn:fail:operation-outcome e) 'issue)) 'code))]) (thunk) 'ran))
+    (define (message-of thunk)
+      (with-handlers ([exn:fail:operation? (lambda (e) (hash-ref (car (hash-ref (exn:fail:operation-outcome e) 'issue)) 'diagnostics ""))]) (thunk) "ran"))
+    (parameterize ([current-data-source (resources->data-source (append people (list patient-view address-view active-view addresses-query)))])
+      (test-case "a SQLQuery over a ViewDefinition and a SQLView, its parameter bound"
+        (check-equal? (body ($sql-run addresses-query #:_format "csv" #:parameters (city "Leeds")))
+                      "patient_id,patient_name,birth_date,city\r\np1b,,,Leeds\r\np3,Silva,,Leeds\r\n")
+        ;; by canonical and by reference, as a view is named
+        (check-equal? (body (apply-operation "$sql-run" #:subjectCanonical "http://example.org/Library/addresses" #:_format "json" #:parameters (city "York")))
+                      "[{\"birth_date\":null,\"city\":\"York\",\"patient_id\":\"p3\",\"patient_name\":\"Silva\"}]")
+        (check-equal? (body (apply-operation "$sql-run" #:subjectReference (hasheq 'reference "Library/addresses") #:_format "csv" #:header #f
+                                             #:parameters (city "York")))
+                      "p3,Silva,,York\r\n")
+        ;; a SQLView is a subject too
+        (check-equal? (body ($sql-run active-view #:_format "csv" #:_limit 1)) "patient_id,patient_name,birth_date\r\np1,Ng,1980\r\n"))
+      (test-case "_format=fhir: a cell by the SQL type its column was declared with"
+        (define rows (hash-ref ($sql-run (artifact->library
+                                          (artifact 'query "q" (hasheq) '() (list (dep "p" "https://example.org/ViewDefinition/patient_view" #f))
+                                                    (list (content #f "SELECT id, active, birth_date, name, 1.5 AS x, 2 AS n FROM p WHERE id = 'p1'"))))
+                                         #:_format "fhir")
+                               'parameter))
+        (check-equal? (hash-ref (car rows) 'part)
+                      (list (hasheq 'name "id" 'valueString "p1") (hasheq 'name "active" 'valueBoolean #t)
+                            (hasheq 'name "birth_date" 'valueDate "1980") (hasheq 'name "name" 'valueString "Ng")
+                            (hasheq 'name "x" 'valueDecimal 1.5) (hasheq 'name "n" 'valueInteger 2))))
+      (test-case "the filters narrow the resources the query's views read"
+        (check-equal? (body ($sql-run active-view #:_format "csv" #:header #f #:patient (list (hasheq 'reference "Patient/p3")))) "p3,Silva,\r\n"))
+      (test-case "what the definition's error table says"
+        (check-equal? (code-of (lambda () (apply-operation "$sql-run"))) "required")
+        (check-equal? (code-of (lambda () ($sql-run addresses-query #:parameters (city "Leeds") #:resource (list (car people))))) "invalid")
+        ;; a parameter the subject does not declare; a value of another type than declared
+        (check-regexp-match #rx"declares no parameter `town`"
+                            (message-of (lambda () ($sql-run addresses-query #:parameters (hasheq 'resourceType "Parameters" 'parameter (list (hasheq 'name "town" 'valueString "x")))))))
+        (check-regexp-match #rx"`city` is declared string: give its value as valueString"
+                            (message-of (lambda () ($sql-run addresses-query #:parameters (hasheq 'resourceType "Parameters" 'parameter (list (hasheq 'name "city" 'valueInteger 3)))))))
+        ;; a dependency nothing resolves; SQL the database refuses
+        (check-equal? (code-of (lambda () ($sql-run (artifact->library (artifact 'query "q" (hasheq) '() (list (dep "t" "http://nowhere/ViewDefinition/x" #f))
+                                                                                 (list (content #f "SELECT * FROM t")))))))
+                      "not-found")
+        (check-regexp-match #rx"no such column: nope"
+                            (message-of (lambda () ($sql-run (artifact->library (artifact 'query "q" (hasheq) '() (list (dep "p" "https://example.org/ViewDefinition/patient_view" #f))
+                                                                                          (list (content #f "SELECT nope FROM p"))))))))
+        ;; a ViewDefinition depends on nothing: a supplied artifact is no dependency of it
+        (check-equal? (code-of (lambda () ($sql-run patient-view #:context (list address-view)))) "invalid"))
+      (test-case "context: supplied artifacts are read before held ones, and must be used"
+        (define mine (hash-set* patient-view 'where (list (hasheq 'path "active = false"))))
+        (define q (artifact->library (artifact 'query "q" (hasheq) '() (list (dep "p" "https://example.org/ViewDefinition/patient_view" #f))
+                                               (list (content #f "SELECT id FROM p")))))
+        (check-equal? (body ($sql-run q #:_format "csv" #:header #f #:context (list mine))) "p2\r\n")
+        (check-equal? (code-of (lambda () ($sql-run q #:context (list address-view)))) "invalid"))
+      (test-case "an export of a view and a query, each parameter its subject's own; context is the job's"
+        (define out
+          ($sql-export #:_format "csv"
+                       #:subject (list (hasheq 'name "subject" 'part (list (hasheq 'name "subjectResource" 'resource addresses-query)
+                                                                           (hasheq 'name "parameters" 'resource (city "York"))))
+                                       (hasheq 'name "subject" 'part (list (hasheq 'name "subjectResource" 'resource patient-view))))))
+        (define outputs (filter (lambda (p) (equal? (hash-ref p 'name) "output")) (hash-ref out 'parameter)))
+        (define (result-of o) (body (hash-ref (findf (lambda (p) (equal? (hash-ref p 'name) "result")) (hash-ref o 'part)) 'resource)))
+        (check-equal? (map (lambda (o) (hash-ref (car (hash-ref o 'part)) 'valueString)) outputs) '("ActivePatientAddressesQuery" "patient_view"))
+        (check-equal? (result-of (car outputs)) "patient_id,patient_name,birth_date,city\r\np3,Silva,,York\r\n")
+        (check-regexp-match #rx"^id,name,active,birth_date\r\np1,Ng,true,1980" (result-of (cadr outputs)))
+        (check-equal? (code-of (lambda () ($sql-export #:subject (list patient-view) #:context (list address-view)))) "invalid")))
+    ;; a `.sql` file as the IG annotates one, built and run with what the caller holds
+    (test-case "an annotated SQL file, run over held views"
+      (define-values (a notes)
+        (annotated-sql->artifact
+         "-- @param: wanted string\n-- @relatedDependency: https://example.org/ViewDefinition/patient_view as p\nSELECT count(*) AS n FROM p WHERE name = :wanted"
+         "count_named.sql"))
+      (check-equal? notes '())
+      (parameterize ([current-data-source (resources->data-source people)]
+                     [current-held-artifacts (list patient-view)])
+        (check-equal? (body ($sql-run (artifact->library a) #:_format "csv" #:header #f
+                                      #:parameters (hasheq 'resourceType "Parameters" 'parameter (list (hasheq 'name "wanted" 'valueString "Ng")))))
+                      "1\r\n")))))

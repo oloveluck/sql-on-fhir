@@ -20,6 +20,8 @@
 (printf "  SQL on FHIR shared suite: ~a/~a\n" passed total)
 (check-true (>= passed 144) "the shared suite regressed")
 (check-equal? (check-tower target-sql-on-fhir) '() "the model differs from what spec/ generates: raco sql-on-fhir regen")
+(check-equal? ((dynamic-require 'fhir/codegen/guide 'check-guide) (dynamic-require 'sql-on-fhir/target 'target-sql-on-fhir-guide)) '()
+              "guide/ differs from what spec/ generates: raco sql-on-fhir regen")
 
 ;; The suite's views that are expected to run. `$sql-run` checks more than the harness's strict parse
 ;; (required elements, required bindings): none of it may refuse one of these.

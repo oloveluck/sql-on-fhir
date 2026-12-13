@@ -303,10 +303,16 @@
     (dynamic-require '(submod sql-on-fhir/tests/run main) #f)))
 
 ;; ---- codegen ------------------------------------------------------------------------------------
+;; the IG package generates twice: its resource type as a model (model/), and what it states
+;; beside that — profiles, the extension, code sets — as data (guide/)
 (define (target) (dynamic-require 'sql-on-fhir/target 'target-sql-on-fhir))
-(define (cmd-regen _) ((dynamic-require 'fhir/codegen/gen 'generate-tower) (target)))
+(define (guide-target) (dynamic-require 'sql-on-fhir/target 'target-sql-on-fhir-guide))
+(define (cmd-regen _)
+  ((dynamic-require 'fhir/codegen/gen 'generate-tower) (target))
+  ((dynamic-require 'fhir/codegen/guide 'generate-guide) (guide-target)))
 (define (cmd-check _)
-  (define drift ((dynamic-require 'fhir/codegen/check 'check-tower) (target)))
+  (define drift (append ((dynamic-require 'fhir/codegen/check 'check-tower) (target))
+                        ((dynamic-require 'fhir/codegen/guide 'check-guide) (guide-target))))
   (cond [(null? drift) (printf "check: the model is up to date with spec/.\n")]
         [else (eprintf "check: ~a generated file(s) differ — run `raco sql-on-fhir regen`:\n" (length drift))
               (for ([f (in-list drift)]) (eprintf "  ~a\n" f))
