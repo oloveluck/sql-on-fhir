@@ -4,15 +4,17 @@
 ;;; of them. The steps are the IG's (operations-common, "Supporting artifacts"; the SQLQuery
 ;;; profile's pages), and the engine underneath is SQLite, in memory, for the length of one run.
 ;;;
-;;;   1. THE GRAPH. Each dependency (a label and a canonical) resolves to a ViewDefinition, which
-;;;      is a leaf, or to a SQLView, which has dependencies of its own. A canonical is resolved
+;;;   1. THE GRAPH. Each dependency (a label and a canonical) resolves to a ViewDefinition, a
+;;;      ValueSet or a ConceptMap, which are leaves, or to a SQLView, which has dependencies of
+;;;      its own (ValueSet and ConceptMap: the guide's draft, terminology.rkt). A canonical is resolved
 ;;;      once a run: among the artifacts supplied with the call (`context`: by url, and by
 ;;;      version where the dependency pins one), else by the resolver the caller gives. One
 ;;;      nothing resolves is the run's failure, naming it; so is a supplied artifact with no url,
 ;;;      two of one url, and one that no dependency reached. A view that depends on itself,
 ;;;      through whatever else, is refused (the IG leaves cycles to the implementation).
 ;;;   2. THE TABLES. A ViewDefinition is a table of the rows the caller's `table` gives for it,
-;;;      its columns declared by the types the view states. A SQLView is its SQL asked of its own
+;;;      its columns declared by the types the view states. A ValueSet or a ConceptMap is the table
+;;;      of its members or mappings, every one made before any SQL runs. A SQLView is its SQL asked of its own
 ;;;      tables, and the answer kept as a table (the IG: materialized or inlined is ours to
 ;;;      choose). A table is made once a run, whatever number of labels name it.
 ;;;   3. THE SQL. Of a Library's contents the one in this engine's dialect, else the one in no
@@ -28,7 +30,8 @@
 
 (require racket/contract racket/list racket/string racket/match json
          db/base db/sqlite3
-         "library.rkt" "sql-text.rkt")
+         "library.rkt" "sql-text.rkt"
+         (only-in "terminology.rkt" terminology? terminology-relation relation? relation-columns relation-rows))
 
 ;; ---- data definitions ----------------------------------------------------------------------------
 ;; A Table is (table-data columns rows): columns (listof Column), rows (listof (listof Cell)),
@@ -49,9 +52,11 @@
           ;;   context    : (listof resource)                               supplied with the call
           ;;   table      : ViewDefinition -> Table                         a view's rows
           ;;   parameters : (hash name Cell)                                values by parameter name
+          ;;   relation   : ValueSet | ConceptMap -> Relation               its content (terminology.rkt)
           [run-artifact (->* (artifact? #:resolve (-> string? (or/c string? #f) (or/c hash? #f))
                                         #:table (-> hash? table-data?))
-                             (#:context (listof hash?) #:parameters hash? #:limit (or/c exact-nonnegative-integer? #f))
+                             (#:context (listof hash?) #:parameters hash? #:limit (or/c exact-nonnegative-integer? #f)
+                              #:relation (-> hash? relation?))
                              result?)]
           ;; dependencies : Artifact resolve context -> (listof (cons canonical resource))
           ;;   every artifact the run would read, each once, in the order reached
@@ -91,7 +96,7 @@
 ;; ---- 1. the graph ------------------------------------------------------------------------------------
 (define (split-canonical c) (let ([parts (string-split c "|")]) (values (car parts) (and (pair? (cdr parts)) (cadr parts)))))
 
-;; A Resolved is a ViewDefinition's JSON or a SQLView's Artifact.
+;; A Resolved is a leaf's JSON (a ViewDefinition, a ValueSet, a ConceptMap) or a SQLView's Artifact.
 ;; resolved-graph : Artifact resolve context -> (values (hash canonical Resolved) (listof canonical) (hash canonical resource))
 ;;   every dependency's resolution, the order the canonicals were first reached in, and the JSON of each
 (define (resolved-graph subject resolve context)
@@ -121,11 +126,11 @@
         (define found (or (supplied url version) (resolve url version)))
         (unless found (fail 'not-found "nothing resolves the dependency ~a (the table `~a`)" canonical (dep-label d)))
         (define r
-          (cond [(equal? (hash-ref found 'resourceType #f) "ViewDefinition") found]
+          (cond [(or (equal? (hash-ref found 'resourceType #f) "ViewDefinition") (terminology? found)) found]
                 [(eq? (library-kind found) 'view)
                  (with-handlers ([exn:fail:artifact? (lambda (e) (fail 'invalid "~a" (exn-message e)))])
                    (library->artifact found))]
-                [else (fail 'invalid "the dependency ~a is neither a ViewDefinition nor a SQLView" canonical)]))
+                [else (fail 'invalid "the dependency ~a is no ViewDefinition, SQLView, ValueSet or ConceptMap" canonical)]))
         (hash-set! resolved canonical r)
         (hash-set! sources canonical found)
         (set! order (cons canonical order))
@@ -224,8 +229,15 @@
   (if m (cadr m) (exn-message e)))
 
 (define (run-artifact subject #:resolve resolve #:table table
-                      #:context [context '()] #:parameters [parameters (hash)] #:limit [limit #f])
+                      #:context [context '()] #:parameters [parameters (hash)] #:limit [limit #f]
+                      #:relation [relation terminology-relation])
   (define-values (resolved order _sources) (resolved-graph subject resolve context))
+  ;; the content of every value set and concept map, before any SQL runs: one that cannot be told
+  ;; whole fails the run here
+  (define contents                       ; canonical -> Table
+    (for*/hash ([c (in-list order)] [r (in-value (hash-ref resolved c))] #:when (terminology? r))
+      (define t (relation r))
+      (values c (table-data (for/list ([col (in-list (relation-columns t))]) (column (car col) (cdr col))) (relation-rows t)))))
   (define db (sqlite3-connect #:database 'memory))
   (dynamic-wind
    void
@@ -241,6 +253,7 @@
                (cond [(artifact? r)
                       (for ([d (in-list (artifact-deps r))]) (made (dep-canonical d)))
                       (asked db r tables (hash))]
+                     [(hash-ref contents canonical #f)]
                      [else (table r)]))
              (make-table! db name data)
              (hash-set! tables canonical name)
@@ -252,7 +265,7 @@
    (lambda () (disconnect db))))
 
 (module+ test
-  (require rackunit)
+  (require rackunit (only-in "terminology.rkt" exn:fail:relation?))
   ;; a small world: two views with rows of their own, a view over one, a query over both
   (define patients (hasheq 'resourceType "ViewDefinition" 'url "http://x/ViewDefinition/patients" 'name "patients"))
   (define addresses (hasheq 'resourceType "ViewDefinition" 'url "http://x/ViewDefinition/addresses" 'name "addresses" 'version "2"))
@@ -330,6 +343,31 @@
     (check-match (failure (lambda () (run (query-of "SELECT * FROM l" #:deps (list (dep "l" "http://x/Library/loop" #f)))
                                           #:resolve (lambda (u v) (and (equal? u "http://x/Library/loop") loop)))))
                  (cons 'invalid (regexp #rx"depends on itself"))))
+
+  (test-case "a value set and a concept map are tables"
+    (define codes (hasheq 'resourceType "ValueSet" 'url "http://x/ValueSet/cities" 'version "1"
+                          'expansion (hasheq 'contains (list (hasheq 'system "s" 'code "Leeds") (hasheq 'system "s" 'code "Hull" 'inactive #t)))))
+    (define to-county (hasheq 'resourceType "ConceptMap" 'url "http://x/ConceptMap/county"
+                              'group (list (hasheq 'source "s" 'target "c"
+                                                   'element (list (hasheq 'code "Leeds" 'target (list (hasheq 'code "WY" 'relationship "source-is-narrower-than-target")))
+                                                                  (hasheq 'code "York" 'noMap #t))))))
+    (define deps (list (dep "a" "http://x/ViewDefinition/addresses" #f) (dep "cities" "http://x/ValueSet/cities|1" #f)
+                       (dep "county" "http://x/ConceptMap/county" #f)))
+    (define context (list codes to-county))
+    (check-equal? (result-rows (run (query-of "SELECT a.patient_id FROM a WHERE EXISTS (SELECT 1 FROM cities WHERE cities.code = a.city AND (inactive IS NULL OR inactive = FALSE)) ORDER BY 1" #:deps deps) #:context context))
+                  '(("p1") ("p3")))
+    ;; translated, said to have no mapping, and not in the map at all
+    (define r (run (query-of "SELECT DISTINCT a.city, county.target_code, county.source_code IS NULL AS silent FROM a LEFT JOIN county ON county.source_code = a.city ORDER BY 1" #:deps deps) #:context context))
+    (check-equal? (result-rows r) '(("Hull" null 1) ("Leeds" "WY" 0) ("York" null 0)))
+    ;; inactive is a boolean in the answer
+    (check-equal? (result-rows (run (query-of "SELECT code, inactive FROM cities ORDER BY 1" #:deps (list (cadr deps))) #:context (list codes))) '(("Hull" #t) ("Leeds" null)))
+    ;; a pinned version is matched by that version alone, and a leaf that is not used is refused
+    (check-equal? (car (failure (lambda () (run (query-of "SELECT 1 FROM v" #:deps (list (dep "v" "http://x/ValueSet/cities|2" #f))) #:context (list codes))))) 'not-found)
+    (check-equal? (car (failure (lambda () (run (query-of "SELECT 1" #:deps '()) #:context (list codes))))) 'context)
+    ;; content that cannot be told fails before any table is made or SQL read
+    (check-exn exn:fail:relation?
+               (lambda () (run-artifact (query-of "SELEC nonsense" #:deps deps) #:resolve resolve #:context (list (hash-set codes 'expansion (hasheq 'offset 0)) to-county)
+                                        #:table (lambda (v) (error "a view was read"))))))
 
   (test-case "the dialect of this engine is taken before the plain one"
     (define q (artifact 'query "q" (hasheq) '() '() (list (content #f "SELECT 'plain' AS d") (content "sqlite" "SELECT 'sqlite' AS d")

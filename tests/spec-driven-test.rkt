@@ -24,6 +24,7 @@
 
   (held "library.rkt" '())
   (held "query.rkt" '())
+  (held "terminology.rkt" '())
   (held "annotations.rkt" '())
   (define value-prefix '("value" . "the stem of a value[x] element's JSON key (valueString …), or a column's name: no issue code"))
   (held "sources.rkt" (list value-prefix '("fhir" . "the word that names FHIR's resources as a schema of tables in a query's SQL: no output format")))

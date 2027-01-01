@@ -32,11 +32,13 @@ jobs:
             "https://github.com/oloveluck/fhir.git?path=fhir" \
             "https://github.com/oloveluck/fhir.git?path=fhir-spec" \
             "https://github.com/oloveluck/ucum.git" \
-            "https://github.com/oloveluck/fhirpath.git"
+            "https://github.com/oloveluck/fhirpath.git" \
+            "https://github.com/oloveluck/vcl.git" \
+            "https://github.com/oloveluck/fhir.git?path=fhir-tx"
       - name: The shared suite (floor-ratcheted) and the view engine's tests
         run: |
           raco sql-on-fhir tck
-          raco test view.rkt operations.rkt tests/tck-test.rkt
+          raco test view.rkt operations.rkt terminology.rkt query.rkt tests/tck-test.rkt
       # The grammar as ANTLR reads it: parser/SqlOnFhir.g4 given to the ANTLR tool, its lexer and
       # parser held to this package's over the test corpus. The jar is pinned by its SHA-256.
       - name: The grammar file, given to ANTLR

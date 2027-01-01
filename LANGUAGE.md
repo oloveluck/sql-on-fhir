@@ -888,6 +888,30 @@ same file, by its name; as a table the caller holds (`--with`), by its name; as 
 Each becomes a dependency of the Library (`relatedArtifact` of type depends-on), so the Library
 says where each of its tables is.
 
+A table may also be a value set or a concept map, named the same ways. This is the standard's
+draft (3.1.0-draft, "Terminology in SQL"), not its published version, and may change:
+
+| A table of | has one row to | and the columns |
+|---|---|---|
+| a ValueSet | a member | `system`, `version`, `code`, `display`, `inactive` |
+| a ConceptMap | a mapping, or a code said to have none | `source_system`, `source_version`, `source_code`, `source_display`, `target_system`, `target_version`, `target_code`, `target_display`, `relationship` |
+
+```sql-file
+-- @relatedDependency: http://hl7.org/fhir/ValueSet/marital-status as statuses
+SELECT p.id FROM fhir.Patient p
+WHERE EXISTS (SELECT 1 FROM statuses WHERE statuses.code = p.maritalStatus.coding.first().code)
+```
+
+```sql-compiled
+-- @relatedDependency: http://hl7.org/fhir/ValueSet/marital-status as statuses
+SELECT p."id" FROM q1_p p
+WHERE EXISTS (SELECT 1 FROM statuses WHERE statuses.code = p."maritalStatus_coding_first_code")
+```
+
+A value set that carries an expansion is that expansion; else it is expanded when the query runs.
+One whose members cannot all be told, or a map with a mapping a row cannot hold, is an error
+before any SQL runs. `inactive` is null for a code nothing says is inactive.
+
 ### 11.5 Several statements
 
 Statements are separated by `;`. Each has the annotations of its own comments, and each query

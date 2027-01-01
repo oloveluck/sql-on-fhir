@@ -36,6 +36,7 @@
 (require racket/contract racket/list racket/string racket/match racket/lazy-require json net/base64
          fhir/operation fhir/data-source
          "library.rkt"
+         (only-in "terminology.rkt" terminology? terminology-relation find-terminology exn:fail:relation?)
          (only-in fhir/registry registered-resource)
          (only-in "guide/codes.rkt" code:issue-type code:OutputFormatCodes code:ExportOutputFormatCodes code:ExportStatusCodes)
          (only-in sql-on-fhir/model/operations sql-run-definition sql-export-definition)
@@ -163,6 +164,34 @@
         (let ([r (registered-resource type url)]) (and (is? r) r)))
       (for/or ([type (in-list '("ViewDefinition" "Library"))])
         (findf is? ((data-source-all (current-data-source)) type)))))
+;; held-dependency : (listof resource) -> (url version|#f -> resource | #f)   what a query's
+;; dependency names: a view or a SQL view held here, else a ValueSet or a ConceptMap — held,
+;; registered, in the data source, in the packages, or the value set a VCL url is
+(define ((held-dependency context) url version)
+  (or (held-artifact url version)
+      (find-terminology url version (append context (current-held-artifacts)))))
+;; current-job-relations : #f | (mutable-hash (list type url version) Relation)   the content of each
+;; value set and concept map of an export, made once for all its subjects
+(define current-job-relations (make-parameter #f))
+;; relation-for : (listof resource) -> (ValueSet | ConceptMap -> Relation)   what cannot be told whole
+;; is the draft's 422: `processing`
+(define ((relation-for context) r)
+  (define (make)
+    (with-handlers ([exn:fail:relation? (lambda (e) (operation-error (code:issue-type "processing") "~a" (exn-message e)))])
+      (terminology-relation r (append context (current-held-artifacts)))))
+  (define job (current-job-relations))
+  (if job
+      (hash-ref! job (list (hash-ref r 'resourceType) (hash-ref r 'url #f) (hash-ref r 'version #f)) make)
+      (make)))
+;; job-relations! : (listof subject) -> void   every value set and concept map the
+;; subjects reach, resolved before the first subject runs (a dependency that fails otherwise is
+;; said when its subject runs)
+(define (job-relations! subjects)
+  (for* ([s (in-list subjects)] #:when (sql-library? s)
+         [d (in-list (with-handlers ([exn:fail:query? (lambda (e) '())] [exn:fail:artifact? (lambda (e) '())])
+                       (dependencies (library->artifact s) (held-dependency '()))))]
+         #:when (terminology? (cdr d)))
+    ((relation-for '()) (cdr d))))
 ;; stored-by-canonical : canonical -> ViewDefinition | Library | #f   (url, or url|version)
 (define (stored-by-canonical canonical)
   (define parts (string-split canonical "|"))
@@ -402,11 +431,13 @@
               (library->artifact library)))
   (define codes (list (cons 'not-found (code:issue-type "not-found")) (cons 'context (code:issue-type "invalid"))
                       (cons 'invalid (code:issue-type "invalid")) (cons 'parameters (code:issue-type "invalid"))))
+  (define context (filter hash? (hash-ref in "context" '())))
   (define r
     (with-handlers ([exn:fail:query? (lambda (e) (operation-error (cdr (assq (exn:fail:query-kind e) codes)) "~a" (exn-message e)))])
       (run-artifact a
-                    #:resolve held-artifact
-                    #:context (filter hash? (hash-ref in "context" '()))
+                    #:resolve (held-dependency context)
+                    #:context context
+                    #:relation (relation-for context)
                     #:table (lambda (view) (view-table view in))
                     #:parameters (parameter-values a in)
                     #:limit (and (exact-integer? limit) (>= limit 0) limit))))
@@ -474,7 +505,7 @@
         (for*/list ([s (in-list subjects)] #:when (sql-library? s)
                     [d (in-list (with-handlers ([exn:fail:query? (lambda (e) '())]
                                                 [exn:fail:artifact? (lambda (e) '())])
-                                  (dependencies (library->artifact s) held-artifact)))])
+                                  (dependencies (library->artifact s) (held-dependency '()))))])
           (car (string-split (car d) "|")))))
     (for ([c (in-list context)] #:unless (member (hash-ref c 'url) reached))
       (operation-error (code:issue-type "invalid") "`context`: ~a is no dependency of any subject" (hash-ref c 'url)))))
@@ -536,6 +567,9 @@
                      (or (input s "name") (hash-ref v 'name #f) (format "view-~a" i))))
      (cond [(check-duplicates names)
             => (lambda (n) (operation-error (code:issue-type "invalid") "two subjects would be the output ~s: give one a `name` of its own" n))])
+     (define relations (make-hash))          ; (current-job-relations)
+     (parameterize ([current-held-artifacts (append context (current-held-artifacts))] [current-job-relations relations])
+       (job-relations! views))
      (define outputs
        (for/list ([v (in-list views)] [s (in-list subjects)] [name (in-list names)])
          (hasheq 'name "output"
@@ -543,7 +577,8 @@
                              (hasheq 'name "location" 'valueUri (format "urn:sql-export:~a" name))
                              ;; a subject's own `parameters` are its own; the rest is the job's
                              (hasheq 'name "result"
-                                     'resource (parameterize ([current-held-artifacts (append context (current-held-artifacts))])
+                                     'resource (parameterize ([current-held-artifacts (append context (current-held-artifacts))]
+                                                              [current-job-relations relations])
                                                  (run v (hash-set job "parameters" (hash-ref s "parameters" '()))
                                                       fmt #:header? (header? in))))))))
      (set-box! export-counter (add1 (unbox export-counter)))
@@ -827,6 +862,59 @@
         (check-equal? (result-of (car outputs)) "patient_id,patient_name,birth_date,city\r\np3,Silva,,York\r\n")
         (check-regexp-match #rx"^id,name,active,birth_date\r\np1,Ng,true,1980" (result-of (cadr outputs)))
         (check-equal? (code-of (lambda () ($sql-export #:subject (list patient-view) #:context (list address-view)))) "invalid")))
+    ;; the guide's DRAFT (3.1.0-draft, "Terminology in SQL"): its two worked queries, over the
+    ;; conditions, the value set and the concept map its page shows, and the rows it says they give
+    (test-case "a value set and a concept map as tables: the draft's worked examples"
+      (define sct "http://snomed.info/sct")
+      (define icd "http://hl7.org/fhir/sid/icd-10")
+      (define (condition n system code)
+        (hasheq 'resourceType "Condition" 'id (format "c~a" n) 'subject (hasheq 'reference (format "Patient/p~a" n))
+                'code (hasheq 'coding (list (hasheq 'system system 'code code)))))
+      (define data (list (condition 1 sct "22298006") (condition 2 icd "I21") (condition 3 sct "73211009") (condition 4 sct "102499006")))
+      (define conditions
+        (hasheq 'resourceType "ViewDefinition" 'name "conditions" 'status "active" 'resource "Condition" 'url "https://example.org/ViewDefinition/conditions"
+                'select (list (hasheq 'column (list (hasheq 'name "patient_id" 'path "subject.getReferenceKey(Patient)")) )
+                              (hasheq 'forEach "code.coding"
+                                      'column (list (hasheq 'name "system" 'path "system") (hasheq 'name "code" 'path "code"))))))
+      (define disease
+        (hasheq 'resourceType "ValueSet" 'url "http://example.org/ValueSet/cardiovascular-disease" 'version "2026" 'status "active"
+                'expansion (hasheq 'timestamp "2026-09-16T00:00:00Z" 'total 3
+                                   'contains (list (hasheq 'abstract #t 'display "Ischaemic heart disease"
+                                                           'contains (list (hasheq 'system sct 'code "22298006") (hasheq 'system icd 'version "2019" 'code "I21")))))))
+      (define to-icd
+        (hasheq 'resourceType "ConceptMap" 'url "http://example.org/ConceptMap/sct-to-icd10" 'version "2026" 'status "active"
+                'group (list (hasheq 'source sct 'target (string-append icd "|2019")
+                                     'element (list (hasheq 'code "22298006" 'target (list (hasheq 'code "I21" 'relationship "equivalent")))
+                                                    (hasheq 'code "73211009" 'target (list (hasheq 'code "E14" 'relationship "source-is-broader-than-target")))
+                                                    (hasheq 'code "102499006" 'noMap #t))))))
+      (define (query name sql . deps)
+        (artifact->library (artifact 'query name (hasheq) '() (cons (dep "conditions" "https://example.org/ViewDefinition/conditions" #f) deps) (list (content #f sql)))))
+      (define patients-with
+        (query "patients_with" "SELECT patient_id, code FROM conditions WHERE EXISTS (SELECT 1 FROM cvd_codes WHERE cvd_codes.system = conditions.system AND cvd_codes.code = conditions.code) ORDER BY 1"
+               (dep "cvd_codes" "http://example.org/ValueSet/cardiovascular-disease|2026" #f)))
+      (define translated
+        (query "translated" "SELECT conditions.patient_id, conditions.code, m.target_code, m.relationship FROM conditions LEFT JOIN m ON m.source_system = conditions.system AND m.source_code = conditions.code AND (m.relationship IS NULL OR m.relationship <> 'not-related-to') ORDER BY 1"
+               (dep "m" "http://example.org/ConceptMap/sct-to-icd10|2026" #f)))
+      (define (body b) (bytes->string/utf-8 (base64-decode (string->bytes/utf-8 (hash-ref b 'data)))))
+      (define (code-of thunk) (with-handlers ([exn:fail:operation? (lambda (e) (hash-ref (car (hash-ref (exn:fail:operation-outcome e) 'issue)) 'code))]) (thunk) 'ran))
+      (define members "p1,22298006\r\np2,I21\r\n")
+      (define mapped "p1,22298006,I21,equivalent\r\np2,I21,,\r\np3,73211009,E14,source-is-broader-than-target\r\np4,102499006,,\r\n")
+      (parameterize ([current-data-source (resources->data-source (append data (list conditions)))])
+        (check-equal? (body ($sql-run patients-with #:_format "csv" #:header #f #:context (list disease))) members)
+        (check-equal? (body ($sql-run translated #:_format "csv" #:header #f #:context (list to-icd))) mapped)
+        ;; not here: not-found (the draft's 404); here and not to be told whole: processing (its 422)
+        (check-equal? (code-of (lambda () ($sql-run patients-with))) "not-found")
+        (check-equal? (code-of (lambda () ($sql-run patients-with #:context (list (hash-set disease 'expansion (hasheq 'total 9 'contains '())))))) "processing")
+        (check-equal? (code-of (lambda () ($sql-run patients-with #:context (list disease to-icd)))) "invalid")
+        ;; an export: one content for the job, and one that fails is the job's failure
+        (define out ($sql-export #:_format "csv" #:header #f #:subject (list patients-with translated) #:context (list disease to-icd)))
+        (check-equal? (for/list ([o (in-list (hash-ref out 'parameter))] #:when (equal? (hash-ref o 'name) "output"))
+                        (body (hash-ref (findf (lambda (p) (equal? (hash-ref p 'name) "result")) (hash-ref o 'part)) 'resource)))
+                      (list members mapped))
+        (check-equal? (code-of (lambda () ($sql-export #:subject (list translated patients-with) #:context (list to-icd (hash-remove disease 'expansion))))) "processing"))
+      ;; held beside the conditions, they are found in the data source
+      (parameterize ([current-data-source (resources->data-source (append data (list conditions disease)))])
+        (check-equal? (body ($sql-run patients-with #:_format "csv" #:header #f)) members)))
     ;; a `.sql` file as the IG annotates one, built and run with what the caller holds
     (test-case "an annotated SQL file, run over held views"
       (define-values (a notes)

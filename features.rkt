@@ -180,7 +180,7 @@
    '("source" refused (operations.rkt refused-inputs) ()
      "another place to read the data from: answered not-supported (the data is the data source's, or `resource`)")
    '("context" yes (query.rkt resolved-graph) ()
-     "ViewDefinitions and SQLViews supplied with the call: a dependency is resolved among them first, by url (and version, where it pins one); one with no url, two of one url, and one no dependency reached are answered invalid")))
+     "ViewDefinitions and SQLViews (and, by the guide's draft, ValueSets and ConceptMaps) supplied with the call: a dependency is resolved among them first, by url (and version, where it pins one); one with no url, two of one url, and one no dependency reached are answered invalid")))
 
 (define sql-run-answers
   (rows 'sql-run-answers
@@ -382,7 +382,7 @@
    '("-- @param: <name> <type>" yes (annotations.rkt annotated-sql->artifact) ()
      "a parameter the SQL reads as :name, of one of the six types a value can be passed as; a :name no annotation declares is an error at its place")
    '("-- @relatedDependency: <canonical> as <table>" yes (annotations.rkt annotated-sql->artifact) ()
-     "where a table the SQL reads is: the canonical of a ViewDefinition or a SQL view")
+     "where a table the SQL reads is: the canonical of a ViewDefinition, a SQL view, a value set or a concept map")
    '("fhir.<Type> <alias>" own (sources.rkt scan-sql) ()
      "the resources of a type as a table: a ViewDefinition is derived for it, and nobody writes one")
    '("<alias>.<path>" own (sources.rkt rewritten) ()
@@ -459,6 +459,10 @@
      "the readable copy of a content's SQL: written beside every `data`, and a Library whose copy says other text than its data is refused")
    '("relatedArtifact" yes (query.rkt resolved-graph) ()
      "a dependency: `label` the table's name in the SQL, `resource` the canonical of a ViewDefinition (a leaf) or a SQLView (with dependencies of its own); resolved once a run, a table made once; a view that depends on itself is refused")
+   '("relatedArtifact: a ValueSet" own (terminology.rkt expansion-relation) ()
+     "from the guide's DRAFT (3.1.0-draft; the published version has no such thing): a value set is a table of its members — system, version, code, display, inactive —, from the expansion it carries or one the terminology service makes of its definition; members that cannot be told whole fail the run before any SQL")
+   '("relatedArtifact: a ConceptMap" own (terminology.rkt concept-map-relation) ()
+     "from the guide's DRAFT, likewise: a concept map is a table of its mappings — source_ and target_ system, version, code and display, and relationship —, a row with no target for a code said to have none; a conditional mapping, one of a set, or R4's `equivalence` fails the run")
    '("parameter" yes (query.rkt asked) ()
      "a declared parameter, written :name in the SQL; a :name the Library does not declare is refused, one given no value is null")
    '("content" yes (query.rkt chosen-sql) ()

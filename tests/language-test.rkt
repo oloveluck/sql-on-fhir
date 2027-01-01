@@ -202,7 +202,7 @@
           [else (loop (cdr bs) acc)])))
 
 (test-case "section 11: every SQL file example compiles to what is shown after it"
-  (check-equal? (length after-sql) 3)
+  (check-equal? (length after-sql) 4)
   (for ([e (in-list after-sql)])
     (define rs (sql->resources (car e)))
     (check-true (pair? (cdr e)) "an example with nothing after it")

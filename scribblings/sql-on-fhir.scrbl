@@ -589,6 +589,32 @@ or the same table in several queries. A @tt{.sql} file may hold several statemen
 that the file's other statements select from by its name; @tt{run} runs the file's query, and
 @tt{--name women} another statement.
 
+@bold{A value set as a table.} "Whose status is one of these codes?" is a question about a
+@italic{value set}, a named list of codes. Say which one, by its address, and it is a table with a
+row for each code: @tt{system}, @tt{version}, @tt{code}, @tt{display}, @tt{inactive}. This is
+@tt{status.sql}, over FHIR's own list of marital statuses:
+
+@verbatim|{-- @relatedDependency: http://hl7.org/fhir/ValueSet/marital-status as statuses
+SELECT p.getResourceKey() AS id, statuses.display AS status
+FROM fhir.Patient p JOIN statuses ON statuses.code = p.maritalStatus.coding.first().code
+ORDER BY 1}|
+
+@verbatim{
+$ sql-on-fhir run status.sql people.json --format csv --fhir-version 4.0.1
+id,status
+ann,Married
+bob,Never Married
+cy,Divorced
+}
+
+A @italic{concept map}, which says what a code is in another code system, is a table the same way,
+with a row for each mapping: @tt{source_system}, @tt{source_code}, @tt{target_system},
+@tt{target_code}, @tt{relationship}, and the versions and displays of both. Your own are found with
+@tt{--with}, by address or by name. When the codes are not all at hand (LOINC and SNOMED CT are
+not shipped), the query stops and says so; it never answers from part of a list. Both come from the
+standard's @hyperlink["https://build.fhir.org/ig/HL7/sql-on-fhir/en/terminology-in-sql.html"]{draft},
+not its published version, and may change with it.
+
 A value given with @tt{--param} is handed to the database beside the SQL, never pasted into it. A
 parameter not given is NULL, and @tt{run} says so on standard error. A mistake the text shows is
 said before anything runs:
@@ -999,6 +1025,9 @@ leave it out, so refusing them would fail that suite. Every other required part 
 @item{@bold{A query in a workspace.} A fhir-mcp workspace's @tt{.sql} files are its own SQL over
 its views; they do not read @tt{fhir.<Type>} as a table yet. Use the command line or
 @racket[sql->resources] for that.}
+@item{@bold{Value sets and concept maps as tables} follow a draft of the standard. A concept map in
+the form FHIR had before R5 (@tt{equivalence}, not @tt{relationship}) is refused. A fhir-mcp
+workspace's own SQL does not have these tables yet.}
 @item{@bold{References.} @tt{getReferenceKey()} reads relative references (@tt{Patient/ann}); an
 absolute address gives an empty cell.}]
 

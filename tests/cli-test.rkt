@@ -268,7 +268,7 @@
   (define printed (command "decompile" "bp_readings.view.json"))
   (check-equal? (car printed) 0)
   (check-true (string-contains? (file->string (build-path (collection-path "sql-on-fhir") "scribblings" "sql-on-fhir.scrbl"))
-                                (string-append "$ raco sql-on-fhir decompile bp_readings.view.json\n" (cadr printed)))))
+                                (string-append "$ sql-on-fhir decompile bp_readings.view.json\n" (cadr printed)))))
 
 
 ;; ---- queries and SQL views ------------------------------------------------------------------------
@@ -348,6 +348,23 @@
   ;; views and SQL are written apart
   (check-equal? (command "decompile" "out/hba1c_by_sex.library.json" "out/hba1c_by_sex_p.view.json")
                 (list 1 "" "sql-on-fhir: views are written as source text (.sof) and SQL queries as SQL (.sql): decompile them apart\n")))
+
+(test-case "a value set is a table of a SQL file: by its name among what --with holds, or by its canonical"
+  (define clinic (build-path dir "codes"))
+  (make-directory* clinic)
+  (define (put name js) (call-with-output-file (build-path clinic name) (lambda (o) (write-json js o)) #:exists 'truncate))
+  (put "ValueSet-women.json" (hasheq 'resourceType "ValueSet" 'url "http://example.org/ValueSet/women" 'name "women" 'status "active"
+                                     'compose (hasheq 'include (list (hasheq 'system "http://hl7.org/fhir/administrative-gender" 'concept (list (hasheq 'code "female")))))))
+  (put "CodeSystem-women.json" (hasheq 'resourceType "CodeSystem" 'url "http://example.org/CodeSystem/women" 'name "women" 'status "active" 'content "complete"))
+  (define (file name text) (call-with-output-file (build-path dir name) (lambda (o) (write-string text o)) #:exists 'truncate))
+  (file "by-name.sql" "SELECT p.getResourceKey() AS id FROM fhir.Patient p WHERE EXISTS (SELECT 1 FROM women WHERE women.code = p.gender) ORDER BY 1")
+  (file "by-canonical.sql"
+        "-- @relatedDependency: http://fhir.org/VCL?v1=(http://hl7.org/fhir/administrative-gender)(female) as w\nSELECT p.getResourceKey() AS id FROM fhir.Patient p JOIN w ON w.code = p.gender ORDER BY 1")
+  (put "../people-codes.json" (hasheq 'resourceType "Bundle" 'type "collection"
+                                      'entry (for/list ([i (in-list '("a" "b"))] [g (in-list '("female" "male"))])
+                                               (hasheq 'resource (hasheq 'resourceType "Patient" 'id i 'gender g)))))
+  (check-equal? (run "by-name.sql" "people-codes.json" "--with" "codes" "--format" "csv") (list 0 "id\r\na\r\n" ""))
+  (check-equal? (run "by-canonical.sql" "people-codes.json" "--format" "csv") (list 0 "id\r\na\r\n" "")))
 
 (test-case "--server: the query sent as $sql-run's own inputs; the server's answer printed; a refusal said"
   ;; a stand-in for a FHIR server: it keeps what it was sent and answers CSV, or an OperationOutcome

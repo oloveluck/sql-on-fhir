@@ -146,6 +146,21 @@ male,1,1990-03-01
   Patient`) is a table by its name when `--with` holds it. Use one when you need a row for each item
   of a repeating element (a nested `SELECT … FROM name`), or the same table in several files.
   `-- @relatedDependency: <canonical> as <table>` names a table defined elsewhere.
+- **Value sets and concept maps as tables** (the standard's draft; may change). Name one by its
+  canonical (a VCL url too), or by its name when `--with` holds it. A value set has the columns
+  `system, version, code, display, inactive`; a concept map `source_system, source_version,
+  source_code, source_display, target_system, target_version, target_code, target_display,
+  relationship`. Test membership with `EXISTS`, which never doubles a row; translate with a
+  `LEFT JOIN`, which keeps the codes the map lacks:
+
+  ```sql
+  -- @relatedDependency: http://hl7.org/fhir/ValueSet/marital-status as statuses
+  SELECT p.getResourceKey() AS id FROM fhir.Patient p
+  WHERE EXISTS (SELECT 1 FROM statuses WHERE statuses.code = p.maritalStatus.coding.first().code)
+  ```
+
+  "cannot be told" means the codes are not here (LOINC and SNOMED CT are not shipped): give the
+  value set with its expansion. A concept map in R4's form (`equivalence`) is refused.
 
 `sql-on-fhir compile query.sql` shows what the file is, without running it: a ViewDefinition for
 each resource table (one column for each path read) and the Library, whose SQL selects from them.

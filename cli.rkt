@@ -174,14 +174,18 @@
               (cons r #f))]
            [(hash? js) (list (cons js #f))]
            [else (fail "~a holds no resource" f)])]))
+;; table-type? : resource -> boolean   one a query's dependency may be: a view, a SQL view, and (the
+;; guide's draft: terminology.rkt) a value set or a concept map
+(define (table-type? r)
+  (and (member (hash-ref r 'resourceType #f) '("ViewDefinition" "Library" "ValueSet" "ConceptMap")) #t))
 ;; held-with : args -> (listof resource)   the definitions of each --with file, and of each file of
-;; a --with directory that is SQL, source text or JSON; a view or SQL view with a name and no url is
+;; a --with directory that is SQL, source text or JSON; one that can be a table, with a name and no url, is
 ;; said to be at http://example.org/<Type>/<name> (script.rkt's default canonical), so that a
 ;; query's dependency can name it
 (define (held-with args)
   (define (placed r)
     (define name (hash-ref r 'name #f))
-    (if (and (string? name) (not (hash-has-key? r 'url)) (member (hash-ref r 'resourceType #f) '("ViewDefinition" "Library")))
+    (if (and (string? name) (not (hash-has-key? r 'url)) (table-type? r))
         (hash-set r 'url (format "~a/~a/~a" (dynamic-require script-module 'default-canonical) (hash-ref r 'resourceType) name))
         r))
   (map placed
@@ -193,9 +197,9 @@
                    (car d))]
                 [(file-exists? w) (map car (definitions-of w))]
                 [else (fail "--with ~a: no such file or directory" w)])))))
-;; tables-of : (listof resource) -> (hash name canonical)   the named views and SQL views held
+;; tables-of : (listof resource) -> (hash name canonical)   what is held that a query can name as a table
 (define (tables-of held)
-  (for/fold ([h (hash)]) ([r (in-list held)])
+  (for/fold ([h (hash)]) ([r (in-list held)] #:when (table-type? r))
     (define name (hash-ref r 'name #f))
     (if (and (string? name) (string? (hash-ref r 'url #f)) (not (hash-has-key? h name)))
         (hash-set h name (hash-ref r 'url))
@@ -333,7 +337,7 @@
   (define body
     (hasheq 'resourceType "Parameters"
             'parameter (append (list (hasheq 'name in:subject 'resource subject))
-                               (for/list ([r (in-list held)] #:unless (eq? r subject) #:when (string? (hash-ref r 'url #f)))
+                               (for/list ([r (in-list held)] #:unless (eq? r subject) #:when (and (table-type? r) (string? (hash-ref r 'url #f))))
                                  (hasheq 'name in:context 'resource r))
                                (append* (for/list ([i (in-list inputs)]) (value-of (car i) (cdr i)))))))
   (define u (string->url (string-append (regexp-replace #rx"/*$" base "") "/$sql-run")))

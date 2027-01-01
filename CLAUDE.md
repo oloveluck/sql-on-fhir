@@ -656,3 +656,26 @@ CLAUDE.md). Collection `sql-on-fhir`; `raco sql-on-fhir`.
     `operations.rkt` exports `library-parameter-values` (a Parameters held to a Library's declared
     types, as `$sql-run` holds them), and `compile-sql` refuses a query with no `@name` in a file of
     several statements (it wrote `name: null`; LANGUAGE.md 11.5 says so).
+
+- **Value sets and concept maps as tables** (2027-01-01; a DRAFT of the standard). The owner asked what
+  had changed upstream, then "Build it on a branch". The published guide is still 3.0.0-ballot; its
+  working draft (3.1.0-draft, build.fhir.org/ig/HL7/sql-on-fhir, the build of 2026-11-24, not for
+  publication) adds the page "Terminology in SQL": a SQLQuery's or SQLView's `relatedArtifact` may
+  name a ValueSet or a ConceptMap, and the SQL joins to it.
+  - **`terminology.rkt`** is the page, by hand: `terminology-relation` (a resource -> columns and
+    rows), `find-terminology`. No package states the columns, so they are typed there; when the
+    version is published, regenerate (`regen`) and read its definitions first. `spec/` stays at
+    the published version: the draft's `context` target profiles are not in the generated definitions.
+  - **Whole or refused**: an expansion with an `offset`, short of its `total`, or marked unclosed; a
+    definition that selects by rule from a code system that is not here; `dependsOn`, `product`, a
+    `valueSet` in place of a code, a group with no source. `exn:fail:relation`, which the operations
+    answer `processing` (422); nothing found is `not-found` (404). query.rkt makes every such table
+    before any SQL; an export makes each once for all its subjects (`current-job-relations`).
+  - **Expanded by fhir-tx** (a dependency now, loaded when first needed), which marks neither abstract
+    nor inactive members: `expanded` asks for the `notSelectable` property and for the active codes
+    alone, and marks them. Found among `--with`/`context`, the registry, the data source, the
+    packages of the FHIR version in force; a VCL url is a value set too.
+  - **Decided**: R4's `equivalence` is refused, not translated (the codes do not map one to one, and no
+    package here states the mapping). R4's core concept maps are therefore refused.
+  - **Not done**: fhir-mcp's own SQL (its `.sql` files run in its SQLite, not through query.rkt); the
+    record of what a membership was computed from (the page's SHOULD); the draft's other changes.
