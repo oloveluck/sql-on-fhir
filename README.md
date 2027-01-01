@@ -1,8 +1,7 @@
 # sql-on-fhir — SQL on FHIR
 
-> Part of [fhir](https://github.com/oloveluck/fhir), a toolkit for AI agents on FHIR: an
-> agent reads and writes FHIR's languages, and the JSON is what they compile to. A view makes a
-> table an agent queries in SQL in one call; a mistake is one line, at its place in the view.
+> One of the [FHIR languages](https://github.com/oloveluck/fhir), a set of small languages for health
+> data, built for people and AI agents: turn nested health records into tables, and query them in SQL.
 
 A FHIR record is a nested document: a patient holds a list of names, each with its own parts. A
 table has rows and columns. [SQL on FHIR](https://build.fhir.org/ig/FHIR/sql-on-fhir-v2/) is the
@@ -59,8 +58,12 @@ a ViewDefinition for each table, which nobody had to write.
 
 ## Install
 
-Build the [fhir family's tools](https://github.com/oloveluck/fhir#install) once; `sql-on-fhir` is
-one of them. With Racket, `raco sql-on-fhir` is the same command.
+```bash
+curl -fsSL https://raw.githubusercontent.com/oloveluck/fhir/main/install.sh | sh
+```
+
+This installs `sql-on-fhir` and the [rest of the FHIR tools](https://github.com/oloveluck/fhir) as native
+binaries, for Linux (x86-64) and macOS. With Racket, `raco sql-on-fhir` is the same command.
 
 ## Documentation
 
