@@ -48,8 +48,8 @@ over your views, with no view written by hand: @secref["queries"].}
 @section[#:tag "first"]{A first example}
 
 @bold{1. Install} the tools as the @hyperlink["https://oloveluck.github.io/fhir/"]{family's front
-page} describes. The command is then @tt{raco sql-on-fhir} (or @tt{sql-on-fhir}, if you built the
-standalone tools).
+page} describes. The command is then @tt{sql-on-fhir}. (With the
+packages installed from source, @tt{raco sql-on-fhir} is the same command.)
 
 @bold{2. Have some records.} The data is a folder of FHIR resources as JSON files, one record to a
 file. Here it is two patients in @tt{data/}. Ann has two given names and two phone numbers; Bob has
@@ -95,7 +95,7 @@ one's family name, and keeps the first. @tt{getResourceKey()} is the record's id
 @bold{4. Run it} over the folder:
 
 @verbatim{
-$ raco sql-on-fhir run patients.view.json data/ --format csv
+$ sql-on-fhir run patients.view.json data/ --format csv
 id,family,gender,birth_date
 ann,Lee,female,1974-12-25
 bob,Ortiz,male,1990-03-01
@@ -109,7 +109,7 @@ formats are in @secref["formats"].
 two given names, and a cell holds one value, so the view is refused:
 
 @verbatim{
-$ raco sql-on-fhir run given.view.json data/ --format csv
+$ sql-on-fhir run given.view.json data/ --format csv
 sql-on-fhir: column given: path yields 2 items without collection=true
 }
 
@@ -118,7 +118,7 @@ This is the central difficulty of flattening, and there are three ways out. Take
 list, by adding @tt{"collection": true} to the column:
 
 @verbatim|{
-$ raco sql-on-fhir run given2.view.json data/
+$ sql-on-fhir run given2.view.json data/
 {"given":["Ann","Marie"],"id":"ann"}
 {"given":["Bob"],"id":"bob"}
 }|
@@ -144,7 +144,7 @@ FROM Patient
 It runs as the JSON does:
 
 @verbatim|{
-$ raco sql-on-fhir run patients.sof data/ --format csv
+$ sql-on-fhir run patients.sof data/ --format csv
 id,family,gender,birth_date
 ann,Lee,female,1974-12-25
 bob,Ortiz,male,1990-03-01
@@ -152,11 +152,11 @@ bob,Ortiz,male,1990-03-01
 
 The text is a second way to write the same thing, and nothing more: it is turned into the
 standard's JSON before anything runs, and the two forms turn into each other without loss.
-@tt{raco sql-on-fhir compile patients.sof} prints the JSON a text states, and @tt{decompile} goes
+@tt{sql-on-fhir compile patients.sof} prints the JSON a text states, and @tt{decompile} goes
 the other way:
 
 @verbatim|{
-$ raco sql-on-fhir decompile bp_readings.view.json
+$ sql-on-fhir decompile bp_readings.view.json
 CREATE VIEW bp_readings
   WITH (status = 'active')
 AS
@@ -192,7 +192,7 @@ the two cannot be confused. And a column that is just one part of the record (@t
 no @tt{AS}; any longer path does, and the message says so:
 
 @verbatim|{
-$ raco sql-on-fhir run bad-column.sof data/
+$ sql-on-fhir run bad-column.sof data/
 sql-on-fhir: bad-column.sof:2:3: this column needs a name: write `name.family AS <name>`
 }|
 
@@ -261,7 +261,7 @@ the @tt{select} that says @tt{forEach}. This is @tt{phones.view.json}:
 }}|
 
 @verbatim{
-$ raco sql-on-fhir run phones.view.json data/ --format csv
+$ sql-on-fhir run phones.view.json data/ --format csv
 id,use,number
 ann,home,555-0100
 ann,work,555-0101
@@ -277,7 +277,7 @@ to appear at least once, write @tt{forEachOrNull} in place of @tt{forEach}. A re
 then gets one row with those cells empty:
 
 @verbatim{
-$ raco sql-on-fhir run phones-all.view.json data/ --format csv
+$ sql-on-fhir run phones-all.view.json data/ --format csv
 id,use,number
 ann,home,555-0100
 ann,work,555-0101
@@ -306,7 +306,7 @@ is true make rows. This view lists the women:
 }}|
 
 @verbatim{
-$ raco sql-on-fhir run women.view.json data/ --format csv
+$ sql-on-fhir run women.view.json data/ --format csv
 id,birth_date
 ann,1974-12-25
 }
@@ -362,7 +362,7 @@ for each measurement:
 }}|
 
 @verbatim{
-$ raco sql-on-fhir run bp.view.json data/ --format csv
+$ sql-on-fhir run bp.view.json data/ --format csv
 id,patient,date,code,value
 bp-1,ann,2024-03-01T09:00:00Z,8480-6,152
 bp-1,ann,2024-03-01T09:00:00Z,8462-4,95
@@ -396,7 +396,7 @@ as @tt{%name}. This view puts the two pressures side by side, one row per readin
 }}|
 
 @verbatim{
-$ raco sql-on-fhir run bp-wide.view.json data/ --format csv
+$ sql-on-fhir run bp-wide.view.json data/ --format csv
 patient,date,systolic,diastolic
 ann,2024-03-01T09:00:00Z,152,95
 ann,2024-04-02T09:30:00Z,138,88
@@ -511,7 +511,7 @@ FROM fhir.Patient p
 GROUP BY p.gender
 ORDER BY sex}|
 
-@verbatim|{$ raco sql-on-fhir run by_sex.sql data/ --format csv
+@verbatim|{$ sql-on-fhir run by_sex.sql data/ --format csv
 sex,patients,eldest
 female,1,1974-12-25
 male,1,1990-03-01}|
@@ -535,14 +535,14 @@ Records join as tables do, on the keys of @secref["keys"]:
 table, with a column for each path the SQL read, and the Library, its SQL rewritten to select from
 that table.
 
-@verbatim|{$ raco sql-on-fhir compile by_sex.sql -o out
+@verbatim|{$ sql-on-fhir compile by_sex.sql -o out
 out/by_sex_p.view.json
 out/by_sex.library.json}|
 
 Decompiling those two files shows the view as a view's text, and the Library as SQL again, with
 the table it depends on said by the standard's annotation:
 
-@verbatim|{$ raco sql-on-fhir decompile out/by_sex_p.view.json
+@verbatim|{$ sql-on-fhir decompile out/by_sex_p.view.json
 CREATE VIEW by_sex_p
   WITH (url = 'http://example.org/ViewDefinition/by_sex_p',
         status = 'draft')
@@ -552,7 +552,7 @@ SELECT
   birthDate
 FROM Patient
 
-$ raco sql-on-fhir decompile out/by_sex.library.json
+$ sql-on-fhir decompile out/by_sex.library.json
 /*
 @name: by_sex
 */
@@ -578,7 +578,7 @@ FROM patients
 WHERE born < :day
 ORDER BY born}|
 
-@verbatim|{$ raco sql-on-fhir run report.sql data/ --with patients.sof --format csv --param day=1980-01-01
+@verbatim|{$ sql-on-fhir run report.sql data/ --with patients.sof --format csv --param day=1980-01-01
 family,born
 Lee,1974-12-25}|
 
@@ -605,13 +605,13 @@ message when the query runs.
 The command you will use is @tt{run}. The others are for people working on the package itself.
 
 @tabular[#:style 'boxed #:sep @hspace[2]
-(list (list @tt{raco sql-on-fhir run view.sof data/ [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]} @elem{a view (source text, JSON, or a @hash-lang[] @tt{sql-on-fhir} module of any extension) over a directory, Bundle or resource})
-      (list @tt{raco sql-on-fhir run report.sql data/ [--param name=value] [--name statement] [--with file-or-folder]} @elem{a query in SQL (@secref["queries"]): with a value for each parameter; another statement by its name; more tables, from files and folders})
-      (list @tt{raco sql-on-fhir run report.sql data/ [--patient Patient/id] [--limit n]} @elem{only that patient's records feed the tables (given again for several); at most @tt{n} rows})
-      (list @tt{raco sql-on-fhir run report.sql --server url [--param name=value]} @elem{the query run by a FHIR server over its data (@secref["operation"])})
-      (list @tt{raco sql-on-fhir compile report.sql [-o dir] [--with file-or-folder]} @elem{a query as the standard's resources (its SQLQuery, and a view for each record table), run against nothing; @tt{view.sof} likewise gives its views (@secref["text"])})
-      (list @tt{raco sql-on-fhir decompile view.json} "a view as text; a SQL query or SQL view given as JSON, as SQL")
-      (list @tt{raco sql-on-fhir features [<table>] [--json]} @elem{everything the package does, as a list (@secref["features"])})
+(list (list @tt{sql-on-fhir run view.sof data/ [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]} @elem{a view (source text, JSON, or a @hash-lang[] @tt{sql-on-fhir} module of any extension, which needs Racket) over a directory, Bundle or resource})
+      (list @tt{sql-on-fhir run report.sql data/ [--param name=value] [--name statement] [--with file-or-folder]} @elem{a query in SQL (@secref["queries"]): with a value for each parameter; another statement by its name; more tables, from files and folders})
+      (list @tt{sql-on-fhir run report.sql data/ [--patient Patient/id] [--limit n]} @elem{only that patient's records feed the tables (given again for several); at most @tt{n} rows})
+      (list @tt{sql-on-fhir run report.sql --server url [--param name=value]} @elem{the query run by a FHIR server over its data (@secref["operation"])})
+      (list @tt{sql-on-fhir compile report.sql [-o dir] [--with file-or-folder]} @elem{a query as the standard's resources (its SQLQuery, and a view for each record table), run against nothing; @tt{view.sof} likewise gives its views (@secref["text"])})
+      (list @tt{sql-on-fhir decompile view.json} "a view as text; a SQL query or SQL view given as JSON, as SQL")
+      (list @tt{sql-on-fhir features [<table>] [--json]} @elem{everything the package does, as a list (@secref["features"])})
       (list @tt{raco sql-on-fhir tck [-v]} @elem{the shared test suite, with its report; @tt{-v} prints each failure})
       (list @tt{raco sql-on-fhir regen} @elem{regenerate the ViewDefinition model from the specification's package in @tt{spec/}})
       (list @tt{raco sql-on-fhir check} "verify the generated model is current")
@@ -660,11 +660,11 @@ Read as R4, the drug is there. Read as R6, the element does not exist, and the m
 names the option:
 
 @verbatim|{
-$ raco sql-on-fhir run meds.view.json r4/ --format csv --fhir-version 4.0.1
+$ sql-on-fhir run meds.view.json r4/ --format csv --fhir-version 4.0.1
 patient,drug
 ann,metformin 500 mg
 
-$ raco sql-on-fhir run meds.view.json r4/ --format csv
+$ sql-on-fhir run meds.view.json r4/ --format csv
 sql-on-fhir: meds.view.json:9:32: no element MedicationRequest.medicationCodeableConcept (the data is read as FHIR R6; --fhir-version 4.0.1 reads it as R4)
 }|
 
@@ -674,7 +674,7 @@ it finds nothing in an R4 record. The table is printed with the cell empty, and 
 was in the records and not read:
 
 @verbatim|{
-$ raco sql-on-fhir run meds-both.view.json r4/ --format csv
+$ sql-on-fhir run meds-both.view.json r4/ --format csv
 sql-on-fhir: warning: 1 of 1 MedicationRequest resources holds `medicationCodeableConcept`, which was not read: FHIR R6 has no such element (the first: MedicationRequest/m1); --fhir-version 4.0.1 reads the data as R4
 patient,drug
 ann,
@@ -687,7 +687,7 @@ the records are read; when the two disagree, a warning says so and names the opt
 @tt{"fhirVersion": ["4.0"]} on the sixth line of a view:
 
 @verbatim|{
-$ raco sql-on-fhir run r4.view.json data/ --format csv
+$ sql-on-fhir run r4.view.json data/ --format csv
 sql-on-fhir: warning: r4.view.json:6:3: the view is for FHIR 4.0 (`fhirVersion`) and the data is read as FHIR R6; --fhir-version 4.0.1 reads it as R4
 id,gender
 ann,female
@@ -707,7 +707,7 @@ ann,female
 The same two patients as NDJSON:
 
 @verbatim|{
-$ raco sql-on-fhir run patients.view.json data/
+$ sql-on-fhir run patients.view.json data/
 {"birth_date":"1974-12-25","family":"Lee","gender":"female","id":"ann"}
 {"birth_date":"1990-03-01","family":"Ortiz","gender":"male","id":"bob"}
 }|
@@ -743,7 +743,8 @@ element, a status outside its list or a path that is not FHIRPath stops it from 
                   (ViewDefinitionSelectColumn (name "systolic")
                     (path "component.where(code.coding.code = '8480-6').value.ofType(Quantity).value"))))))}|
 
-It runs the same way, whatever the file is called:
+It runs the same way, whatever the file is called. Such a file is a Racket program, so this needs
+the packages installed from source, and the command is @tt{raco sql-on-fhir}:
 
 @verbatim{
 $ raco sql-on-fhir run readings.sof data/ --format csv
@@ -863,11 +864,11 @@ To offer both over HTTP, fhir-server serves any operation value:
 A @tt{POST} of a @tt{Parameters} resource to @tt{/$sql-run}, holding the view as
 @tt{subjectResource} and @tt{_format} @tt{csv}, is then answered with the CSV.
 
-A server generated from a guide (fhir-server's @tt{raco fhir-server serve-ig}) serves the two
+A server generated from a guide (@tt{fhir-server serve-ig}) serves the two
 operations over its own store when it is asked to, and says so in its @tt{/metadata}:
 
 @verbatim{
-raco fhir-server serve-ig guide/ --db clinic.db --port 8080 --operation '$sql-run' --operation '$sql-export'
+fhir-server serve-ig guide/ --db clinic.db --port 8080 --operation '$sql-run' --operation '$sql-export'
 }
 
 @tt{run} with @tt{--server} sends a view or a query to such a server, or to any that offers
@@ -877,7 +878,7 @@ raco fhir-server serve-ig guide/ --db clinic.db --port 8080 --operation '$sql-ru
 so no data is given on the command line. The rows are printed as the server sends them:
 
 @verbatim{
-$ raco sql-on-fhir run by_sex.sql --server http://localhost:8080 --param born_before=1989-01-01 --format csv
+$ sql-on-fhir run by_sex.sql --server http://localhost:8080 --param born_before=1989-01-01 --format csv
 sex,n
 female,1
 male,1
@@ -886,7 +887,7 @@ male,1
 What the server refuses is said in its own words, and the command exits 1:
 
 @verbatim{
-$ raco sql-on-fhir run by_sex.sql --server http://localhost:8080 --param born_before=soon
+$ sql-on-fhir run by_sex.sql --server http://localhost:8080 --param born_before=soon
 sql-on-fhir: http://localhost:8080 answered 400: `parameters`: `born_before` is declared date, and "soon" is no date
 }
 
@@ -909,7 +910,7 @@ checked when it runs; a @hash-lang[] @tt{sql-on-fhir} file is checked when it co
 @section[#:tag "features"]{Everything it does, as a list}
 
 The standard is three things: the parts of a view, what a path inside a view may call, and two
-operations that run views. @tt{raco sql-on-fhir features} lists each of them part by part and says
+operations that run views. @tt{sql-on-fhir features} lists each of them part by part and says
 what this package does with it, then what the package adds: what makes it refuse a view, what it
 warns about, its commands, what a Racket program can call, what a fhir-mcp workspace gets, and what
 it does not do. Every row names the definition in the source that does the work, and the files of
@@ -920,7 +921,7 @@ The list has twelve tables. Name one to see it alone (@tt{view}, @tt{path}, @tt{
 @tt{run}, @tt{racket}, @tt{workspace}, @tt{not-done}); @tt{--json} prints the rows as JSON.
 
 @verbatim|{
-$ raco sql-on-fhir features path
+$ sql-on-fhir features path
 SQL on FHIR, as this package does it. Each row: what is done with it, what you write, what it does;
 then the definition to read and the shared suite's files that try it.
   yes: done as the specification says
@@ -1164,7 +1165,7 @@ table.}
 @deftogether[(
 @defproc[(features->text [rows (listof feature?)]) string?]
 @defproc[(features->jsexpr [rows (listof feature?)]) list?])]{
-The rows as @tt{raco sql-on-fhir features} prints them, and as it prints them with @tt{--json}.}
+The rows as @tt{sql-on-fhir features} prints them, and as it prints them with @tt{--json}.}
 @defproc[(command-usages) (listof (list/c string? string?))]{
 The command line's commands with their usage lines: the rows of the @racket['run] table that are
 usage lines.}
