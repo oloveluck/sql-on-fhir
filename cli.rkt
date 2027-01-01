@@ -101,6 +101,10 @@
     (pin-registered-types!)))
 
 ;; fail : format-string value … -> exits 1   one problem with the input, on stderr
+;; not-json : exn:fail:read -> string   what the reader says, without its name and the file's again
+(define (not-json e)
+  (regexp-replace #rx"^.*read-json: " (exn-message e) ""))
+
 (define (fail fmt . args)
   (eprintf "sql-on-fhir: ~a\n" (apply format fmt args))
   (exit 1))
@@ -166,7 +170,7 @@
      (for/list ([c (in-list (source-views f))])
        (cons ((dynamic-require compile-module 'compiled-view) c) ((dynamic-require compile-module 'compiled-loc) c)))]
     [else
-     (define js (with-handlers ([exn:fail:read? (lambda (e) (fail "~a is not JSON: ~a" f (exn-message e)))])
+     (define js (with-handlers ([exn:fail:read? (lambda (e) (fail "~a is not JSON: ~a" f (not-json e)))])
                   (call-with-input-file f read-json)))
      (cond [(and (hash? js) (equal? (hash-ref js 'resourceType #f) "Bundle"))
             (for*/list ([e (in-list (let ([es (hash-ref js 'entry '())]) (if (list? es) es '())))]
@@ -499,7 +503,7 @@
   (define unwritable? (dynamic-require decompile-module 'exn:fail:unwritable?))
   (define resources
     (for/list ([f (in-list ps)])
-      (define v (with-handlers ([exn:fail:read? (lambda (e) (fail "~a is not JSON: ~a" f (exn-message e)))])
+      (define v (with-handlers ([exn:fail:read? (lambda (e) (fail "~a is not JSON: ~a" f (not-json e)))])
                   (call-with-input-file f read-json)))
       (unless (hash? v) (fail "~a holds no resource" f))
       (cons f v)))
@@ -533,7 +537,7 @@
 ;; cmd-tck : args -> void   tests/run.rkt's report, against its floor
 (define (cmd-tck args)
   (parameterize ([current-command-line-arguments (list->vector args)])
-    (dynamic-require '(submod sql-on-fhir/tests/run main) #f)))
+    (run-from-source "sql-on-fhir tck" '(submod sql-on-fhir/tests/run main))))
 
 ;; ---- codegen ------------------------------------------------------------------------------------
 ;; the IG package generates twice: its resource type as a model (model/), and what it states

@@ -20,7 +20,8 @@ which kind of record you want, which columns the table has, and where in the rec
 value is found. The same file works in any tool that follows the standard.
 
 This package runs a ViewDefinition over your FHIR data and prints the table, as CSV for a
-spreadsheet or as JSON for a program. A mistake in the view is reported before anything runs.
+spreadsheet or as JSON for a program. It also reads the same view written as a few lines of text, and
+questions written in SQL over the tables.
 
 Part of the @hyperlink["https://oloveluck.github.io/fhir/"]{fhir} family of FHIR languages and tools.
 
@@ -48,11 +49,12 @@ over your views, with no view written by hand: @secref["queries"].}
 @section[#:tag "first"]{A first example}
 
 @bold{1. Install} the tools as the @hyperlink["https://oloveluck.github.io/fhir/"]{family's front
-page} describes. The command is then @tt{sql-on-fhir}. (With the
-packages installed from source, @tt{raco sql-on-fhir} is the same command.)
+page} describes. The command is then @tt{sql-on-fhir}. Only the parts of this manual about Racket need
+more: Racket, and the packages installed from source, where @tt{raco sql-on-fhir} is the same
+command.
 
 @bold{2. Have some records.} The data is a folder of FHIR resources as JSON files, one record to a
-file. Here it is two patients in @tt{data/}. Ann has two given names and two phone numbers; Bob has
+file. Here it is two patients, @tt{data/ann.json} and @tt{data/bob.json}. Ann has two given names and two phone numbers; Bob has
 one given name and no phone.
 
 @verbatim|{{"resourceType": "Patient", "id": "ann", "gender": "female", "birthDate": "1974-12-25",
@@ -105,8 +107,8 @@ One heading line, then one row for each patient, with the columns in the order t
 @litchar{--format csv} asks for comma-separated text, which a spreadsheet opens directly. The other
 formats are in @secref["formats"].
 
-@bold{5. Make a mistake.} Add a column for the given name, with the path @tt{name.given}. Ann has
-two given names, and a cell holds one value, so the view is refused:
+@bold{5. Make a mistake.} Save the view as @tt{given.view.json} with one more column, the given name,
+with the path @tt{name.given}. Ann has two given names, and a cell holds one value, so the run fails:
 
 @verbatim{
 $ sql-on-fhir run given.view.json data/ --format csv
@@ -115,7 +117,8 @@ sql-on-fhir: column given: path yields 2 items without collection=true
 
 This is the central difficulty of flattening, and there are three ways out. Take one value
 (@tt{name.given.first()}). Ask for a row per value (@secref["rows"]). Or say the cell may hold a
-list, by adding @tt{"collection": true} to the column:
+list, by adding @tt{"collection": true} to the column. This view, @tt{given2.view.json}, has only the
+id and such a column:
 
 @verbatim|{
 $ sql-on-fhir run given2.view.json data/
@@ -125,9 +128,8 @@ $ sql-on-fhir run given2.view.json data/
 
 @section[#:tag "text"]{A view as text}
 
-The standard defines a view as JSON, and the rest of this manual explains views in that form,
-because it is the form other tools read. You do not have to write it. This package also reads a
-view as @italic{source text}: SQL's clauses, with a path into the record wherever SQL would have
+The standard defines a view as JSON, the form other tools read, and the rest of this manual explains
+views in that form. You do not have to write it. This package also reads a view as @italic{source text}: SQL's clauses, with a path into the record wherever SQL would have
 an expression. A file of it ends in @tt{.sof}. This is the view of the first example:
 
 @verbatim|{
@@ -150,10 +152,9 @@ ann,Lee,female,1974-12-25
 bob,Ortiz,male,1990-03-01
 }|
 
-The text is a second way to write the same thing, and nothing more: it is turned into the
-standard's JSON before anything runs, and the two forms turn into each other without loss.
-@tt{sql-on-fhir compile patients.sof} prints the JSON a text states, and @tt{decompile} goes
-the other way:
+The text is a second way to write the same thing, and the two forms turn into each other without
+loss. @tt{sql-on-fhir compile patients.sof} prints the JSON a text states, and @tt{decompile} goes
+the other way, here from the blood pressure view of @secref["keys"]:
 
 @verbatim|{
 $ sql-on-fhir decompile bp_readings.view.json
@@ -196,13 +197,11 @@ $ sql-on-fhir run bad-column.sof data/
 sql-on-fhir: bad-column.sof:2:3: this column needs a name: write `name.family AS <name>`
 }|
 
-The repository's @tt{LANGUAGE.md} is the definition of the language: every token, the grammar,
-what each part compiles to, and what it cannot say. Its examples are compiled by the package's
-tests. The grammar is also kept as an ANTLR 4 grammar file, @tt{parser/SqlOnFhir.g4}, for a tool
-that is not written in Racket (an editor's highlighter, a parser in another language); it is
-generated from the published grammar, and the tests give it to ANTLR and compare what its lexer
-and parser answer with this package's own, which are written by hand for speed: the same tokens,
-the same nesting of rules, and a refused text refused at the same token.
+The repository's
+@hyperlink["https://github.com/oloveluck/sql-on-fhir/blob/main/LANGUAGE.md"]{LANGUAGE.md} defines the
+language: every token, the grammar, what each part compiles to, and what it cannot say. For a tool
+that is not written in Racket, such as an editor's highlighter, the grammar is also an ANTLR 4 file,
+@hyperlink["https://github.com/oloveluck/sql-on-fhir/blob/main/parser/SqlOnFhir.g4"]{parser/SqlOnFhir.g4}.
 
 @section{Writing a view}
 
@@ -273,8 +272,8 @@ the record: @tt{use} here is the phone's @tt{use}. The parts are combined, so ea
 also carries the patient's @tt{id}.
 
 Bob is missing: he has no phone, so there is no item to make a row from. When you want every record
-to appear at least once, write @tt{forEachOrNull} in place of @tt{forEach}. A record with no items
-then gets one row with those cells empty:
+to appear at least once, write @tt{forEachOrNull} in place of @tt{forEach} (here, in
+@tt{phones-all.view.json}). A record with no items then gets one row with those cells empty:
 
 @verbatim{
 $ sql-on-fhir run phones-all.view.json data/ --format csv
@@ -290,7 +289,7 @@ name of each name). Inside a @tt{forEach}, @tt{%rowIndex} is the item's position
 @subsection[#:tag "where"]{Keeping only some records}
 
 A @tt{where} is a filter: a path that is true or false for a record. Only the records for which it
-is true make rows. This view lists the women:
+is true make rows. This view, @tt{women.view.json}, lists the women:
 
 @verbatim|{{
   "resourceType": "ViewDefinition",
@@ -329,7 +328,7 @@ only in view paths, turn those links into values two tables share. @tt{getResour
 record's own id. @tt{getReferenceKey(Patient)} is the id of the patient a link names. So a table of
 readings and a table of patients can be joined on them.
 
-Here are two blood pressure readings for Ann. Each is one Observation with two @tt{component}s, the
+Add two blood pressure readings for Ann to @tt{data/}. Each is one Observation with two @tt{component}s, the
 systolic and the diastolic pressure, each with its own code:
 
 @verbatim|{{"resourceType": "Observation", "id": "bp-1", "status": "final",
@@ -341,7 +340,8 @@ systolic and the diastolic pressure, each with its own code:
    {"code": {"coding": [{"system": "http://loinc.org", "code": "8462-4"}]},
     "valueQuantity": {"value": 95, "unit": "mmHg", "system": "http://unitsofmeasure.org", "code": "mm[Hg]"}}]}}|
 
-The second, @tt{bp-2}, is a month later with 138 over 88. This view, @tt{bp.view.json}, makes a row
+That is @tt{data/bp-1.json}. The second, @tt{bp-2}, is dated @tt{2024-04-02T09:30:00Z} and reads 138
+over 88. This view, @tt{bp_readings.view.json}, makes a row
 for each measurement:
 
 @verbatim|{{
@@ -362,7 +362,7 @@ for each measurement:
 }}|
 
 @verbatim{
-$ sql-on-fhir run bp.view.json data/ --format csv
+$ sql-on-fhir run bp_readings.view.json data/ --format csv
 id,patient,date,code,value
 bp-1,ann,2024-03-01T09:00:00Z,8480-6,152
 bp-1,ann,2024-03-01T09:00:00Z,8462-4,95
@@ -377,7 +377,7 @@ in @secref["first"]. @tt{getReferenceKey} reads links written the usual short wa
 @subsection{Naming a value once}
 
 When the same code or text appears in several paths, give it a name under @tt{constant} and use it
-as @tt{%name}. This view puts the two pressures side by side, one row per reading:
+as @tt{%name}. This view, @tt{bp-wide.view.json}, puts the two pressures side by side, one row per reading:
 
 @verbatim|{{
   "resourceType": "ViewDefinition",
@@ -442,7 +442,8 @@ qr1,1.2.1,Penicillin
 @subsection[#:tag "refused"]{When a view is refused}
 
 A view is checked against the standard's own description of a ViewDefinition before it runs. Each
-problem is one line, and the command exits with status 1.
+problem is one line, and the command exits with status 1. This list is for looking up a message; the
+last entries are warnings and surprises, where the table is printed all the same.
 
 @itemlist[
 @item{@bold{A misspelt word of the format} (@tt{selct} for @tt{select}):
@@ -573,9 +574,9 @@ give its title, description, version and status. A query may also read a view by
 is @tt{report.sql}, over the view of @tt{patients.sof}:
 
 @verbatim|{-- @param: day date patients born before this day
-SELECT family, born
+SELECT family, birth_date AS born
 FROM patients
-WHERE born < :day
+WHERE birth_date < :day
 ORDER BY born}|
 
 @verbatim|{$ sql-on-fhir run report.sql data/ --with patients.sof --format csv --param day=1980-01-01
@@ -617,9 +618,9 @@ not its published version, and may change with it.
 
 A value given with @tt{--param} is handed to the database beside the SQL, never pasted into it. A
 parameter not given is NULL, and @tt{run} says so on standard error. A mistake the text shows is
-said before anything runs:
+said before anything runs. Here @tt{:since} was never declared:
 
-@verbatim|{sql-on-fhir: bad.sql:2:43: the SQL reads `:since`, which no annotation declares: -- @param: since string (or date, dateTime, integer, decimal, boolean)}|
+@verbatim|{sql-on-fhir: bad.sql:2:48: the SQL reads `:since`, which no annotation declares: -- @param: since string (or date, dateTime, integer, decimal, boolean)}|
 
 A mistake only the database can see, such as a column that does not exist, is the database's
 message when the query runs.
@@ -628,7 +629,8 @@ message when the query runs.
 
 @subsection{Command line}
 
-The command you will use is @tt{run}. The others are for people working on the package itself.
+@tt{run} prints a table. The other commands turn one form of a view or query into another, or list what
+the package does.
 
 @tabular[#:style 'boxed #:sep @hspace[2]
 (list (list @tt{sql-on-fhir run view.sof data/ [--format ndjson|json|csv|fhir] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]} @elem{a view (source text, JSON, or a @hash-lang[] @tt{sql-on-fhir} module of any extension, which needs Racket) over a directory, Bundle or resource})
@@ -637,22 +639,16 @@ The command you will use is @tt{run}. The others are for people working on the p
       (list @tt{sql-on-fhir run report.sql --server url [--param name=value]} @elem{the query run by a FHIR server over its data (@secref["operation"])})
       (list @tt{sql-on-fhir compile report.sql [-o dir] [--with file-or-folder]} @elem{a query as the standard's resources (its SQLQuery, and a view for each record table), run against nothing; @tt{view.sof} likewise gives its views (@secref["text"])})
       (list @tt{sql-on-fhir decompile view.json} "a view as text; a SQL query or SQL view given as JSON, as SQL")
-      (list @tt{sql-on-fhir features [<table>] [--json]} @elem{everything the package does, as a list (@secref["features"])})
-      (list @tt{raco sql-on-fhir tck [-v]} @elem{the shared test suite, with its report; @tt{-v} prints each failure})
-      (list @tt{raco sql-on-fhir regen} @elem{regenerate the ViewDefinition model from the specification's package in @tt{spec/}})
-      (list @tt{raco sql-on-fhir check} "verify the generated model is current")
-      (list @tt{raco sql-on-fhir fetch [--version v] [--tests-commit sha]} "download the specification's package and the test suite again (needs the network)"))]
+      (list @tt{sql-on-fhir features [<table>] [--json]} @elem{everything the package does, as a list (@secref["features"])}))]
 
 The data given to @tt{run} is one of three things: a folder of JSON files, one record to a file; a
 single file holding a @italic{Bundle}, which is FHIR's envelope for many records in one file; or a
 single file holding one record. Only the records of the view's @tt{resource} kind are read; the
 rest are ignored. With no data at all, you get the heading and no rows.
 
-Exit status: 0 when the table was printed; 1 when the view was refused, a file was not JSON, a
-@hash-lang[] @tt{sql-on-fhir} file did not compile, or the view failed on the data (each the reason
-alone, with no trace of the program behind it), and when the test suite regresses; 2 when the
-command was called wrongly, such as with a file that does not exist or a FHIR version it does not
-read.
+The command exits with 0 when the table was printed; 1 when the view or query was refused, a file was
+not JSON, or the view failed on the data; and 2 when it was called wrongly, such as with a file that
+does not exist or a FHIR version it does not read.
 
 @subsection[#:tag "versions"]{Which FHIR version the data is read as}
 
@@ -717,6 +713,7 @@ $ sql-on-fhir run r4.view.json data/ --format csv
 sql-on-fhir: warning: r4.view.json:6:3: the view is for FHIR 4.0 (`fhirVersion`) and the data is read as FHIR R6; --fhir-version 4.0.1 reads it as R4
 id,gender
 ann,female
+bob,male
 }|
 
 @subsection[#:tag "formats"]{Output formats, and what each is for}
@@ -809,8 +806,6 @@ The last is a path with its closing bracket missing: every path in the file is r
 when the file compiles. Unlike a JSON view, this form also refuses a view that leaves out
 @tt{status}.
 
-The repository's @tt{examples/patient-demographics.rkt} is a view written this way.
-
 @subsection[#:tag "racket"]{From a Racket program}
 
 @racket[view-rows] takes a view as JSON and gives its rows, each a hash from column name to value.
@@ -864,6 +859,7 @@ The subject may also be a SQLQuery or a SQLView (@secref["queries"]): its SQL is
 tables it names, each found by its canonical url among what the caller holds
 (@racket[current-held-artifacts]), what the program has registered, and the data source;
 @tt{#:parameters} (a @tt{Parameters} resource) gives the query's parameters their values.
+
 The data is the data source's, or records given with @tt{#:resource}. @tt{#:patient} keeps one
 patient's records and @tt{#:group} those of a Group's members (a patient or a group the data source
 does not hold is refused), @tt{#:_since} those updated after a time, @tt{#:_limit} the first rows,
@@ -890,8 +886,10 @@ To offer both over HTTP, fhir-server serves any operation value:
 A @tt{POST} of a @tt{Parameters} resource to @tt{/$sql-run}, holding the view as
 @tt{subjectResource} and @tt{_format} @tt{csv}, is then answered with the CSV.
 
-A server generated from a guide (@tt{fhir-server serve-ig}) serves the two
-operations over its own store when it is asked to, and says so in its @tt{/metadata}:
+None of that is needed to ask a server from the command line. A server generated from an
+implementation guide, by @hyperlink["https://oloveluck.github.io/fhir/fhir-server/index.html"]{fhir-server},
+serves the two operations over its own store when it is asked to. Here @tt{guide/} is the guide's
+folder and @tt{clinic.db} holds Ann and Bob:
 
 @verbatim{
 fhir-server serve-ig guide/ --db clinic.db --port 8080 --operation '$sql-run' --operation '$sql-export'
@@ -904,17 +902,17 @@ fhir-server serve-ig guide/ --db clinic.db --port 8080 --operation '$sql-run' --
 so no data is given on the command line. The rows are printed as the server sends them:
 
 @verbatim{
-$ sql-on-fhir run by_sex.sql --server http://localhost:8080 --param born_before=1989-01-01 --format csv
-sex,n
-female,1
-male,1
+$ sql-on-fhir run by_sex.sql --server http://localhost:8080 --format csv
+sex,patients,eldest
+female,1,1974-12-25
+male,1,1990-03-01
 }
 
 What the server refuses is said in its own words, and the command exits 1:
 
 @verbatim{
-$ sql-on-fhir run by_sex.sql --server http://localhost:8080 --param born_before=soon
-sql-on-fhir: http://localhost:8080 answered 400: `parameters`: `born_before` is declared date, and "soon" is no date
+$ sql-on-fhir run report.sql --with patients.sof --server http://localhost:8080 --param day=soon
+sql-on-fhir: http://localhost:8080 answered 400: `parameters`: `day` is declared date, and "soon" is no date
 }
 
 @section{For an AI agent, and in an editor}
@@ -926,8 +924,8 @@ sql-on-fhir: http://localhost:8080 answered 400: `parameters`: `born_before` is 
 record type lacks is reported at its place in the file, with the nearest name. @tt{run} gives the
 view's rows over the workspace's data. @tt{explain} of one record shows the rows that record alone
 produces, the rows it would produce without the @tt{where}, and whether each @tt{where} holds for
-it. Every view is also a table that the workspace's SQL queries can read, which is where the SQL in
-the name comes in. The repository's @tt{guide.md} is the format written for an agent to read
+it. A @tt{.sof} file is read the same way, and the workspace runs @tt{.sql} files
+(@secref["queries"]) over the views and the records. The repository's @tt{guide.md} is the format written for an agent to read
 (fhir-mcp serves it as @tt{learn://sql-on-fhir}), and @tt{.claude/skills/sql-on-fhir} is the same
 workflow for an agent using the command line.}
 @item{@bold{In an editor.} The family's language server does not cover views. A JSON view is
@@ -935,16 +933,14 @@ checked when it runs; a @hash-lang[] @tt{sql-on-fhir} file is checked when it co
 
 @section[#:tag "features"]{Everything it does, as a list}
 
-The standard is three things: the parts of a view, what a path inside a view may call, and two
-operations that run views. @tt{sql-on-fhir features} lists each of them part by part and says
-what this package does with it, then what the package adds: what makes it refuse a view, what it
-warns about, its commands, what a Racket program can call, what a fhir-mcp workspace gets, and what
-it does not do. Every row names the definition in the source that does the work, and the files of
-the standard's test suite that try it.
+@tt{sql-on-fhir features} lists every part of the standard and says what this package does with it,
+then what the package adds and what it does not do. Every row names the definition in the source that
+does the work, and the files of the standard's test suite that try it.
 
-The list has twelve tables. Name one to see it alone (@tt{view}, @tt{path}, @tt{sql-run},
-@tt{sql-run-answers}, @tt{sql-export}, @tt{sql-export-answers}, @tt{refusals}, @tt{warnings},
-@tt{run}, @tt{racket}, @tt{workspace}, @tt{not-done}); @tt{--json} prints the rows as JSON.
+The list has fifteen tables. Name one to see it alone: @tt{view}, @tt{path}, @tt{sql-run},
+@tt{sql-run-answers}, @tt{sql-export}, @tt{sql-export-answers}, @tt{library}, @tt{refusals},
+@tt{warnings}, @tt{run}, @tt{source}, @tt{sql-file}, @tt{racket}, @tt{workspace} or @tt{not-done}.
+@tt{--json} prints the rows as JSON.
 
 @verbatim|{
 $ sql-on-fhir features path
@@ -979,27 +975,18 @@ The first word of a row is what is done with the thing. @tt{unused} means it is 
 nothing is computed from it, as with a column's description; @tt{refused} means the view or the
 call is turned down with the reason; @tt{own} marks what is this package's and not the standard's.
 
-The list is a file of the package, @tt{features.rkt}, and the package's tests hold it to the
-standard's own definitions: an element of a view, a parameter of an operation or an output format
-that the standard defines and the list does not name fails them, and so does a row that names a
-definition the source does not have.
-
 @section[#:tag "limits"]{Limits}
 
 @itemlist[
 @item{@bold{The database is SQLite, in memory, for the length of one command.} A query's SQL is run
-there, over tables made from your views (@secref["queries"]); nothing is kept. SQL a Library
-carries for another database's dialect is kept and not run here; a @tt{.sql} file says SQL for
-every database. Each table a query reads is made whole before the SQL runs: a query over a very large folder
-reads every record of the kinds it names.}
+there, over tables made from your views (@secref["queries"]); nothing is kept. Each table a query
+reads is made whole before the SQL runs, so a query over a very large folder reads every record of the
+kinds it names. SQL that a Library carries for another database's dialect is kept and not run.}
 @item{@bold{A path in a query gives one value.} @tt{p.name.given} of a patient with two given
 names fails, as a view's column would; write @tt{.first()}, or write a view with a row for each
 item (@secref["rows"]) and select from it.}
 @item{@bold{The command line reads data as FHIR R6 unless told otherwise}
-(@secref["versions"]), and it does not look at the records to find out. A path to an element the
-version does not have gets a message, and so does an element of the records that the version does
-not have, when the view reads it (@secref["versions"]). Both are warnings: the table is still
-printed, with those cells empty. (A fhir-mcp workspace reads data in the workspace's own FHIR
+(@secref["versions"]), and it does not look at the records to find out. (A fhir-mcp workspace reads data in the workspace's own FHIR
 version.)}
 @item{@bold{A value that is not valid FHIR is not read}, and its cell is empty: a date and time
 written without a time zone (@tt{2021-05-31T00:00:00}) is one. A warning says so when the view
@@ -1019,12 +1006,8 @@ compared with the version the data is read as, and a difference is a warning
 (@secref["versions"]); the option, or the workspace, decides. Whether the records conform to a
 view's @tt{profile} is not checked.}
 @item{@bold{@tt{status} is not insisted on.} The standard requires it, and a JSON view without it
-runs all the same, with a warning: 33 of the 133 views the standard's own test suite expects to run
-leave it out, so refusing them would fail that suite. Every other required part is asked for
+runs all the same, with a warning, because views in the standard's own test suite leave it out. Every other required part is asked for
 (@secref["refused"]), and the @hash-lang[] @tt{sql-on-fhir} form asks for @tt{status} too.}
-@item{@bold{A query in a workspace.} A fhir-mcp workspace's @tt{.sql} files are its own SQL over
-its views; they do not read @tt{fhir.<Type>} as a table yet. Use the command line or
-@racket[sql->resources] for that.}
 @item{@bold{Value sets and concept maps as tables} follow a draft of the standard. A concept map in
 the form FHIR had before R5 (@tt{equivalence}, not @tt{relationship}) is refused. A fhir-mcp
 workspace's own SQL does not have these tables yet.}
@@ -1072,22 +1055,13 @@ memory, or a server's store.}]
 
 @itemlist[
 @item{The test suite the SQL on FHIR project publishes for implementations to share: 144 of 144
-tests give the expected rows, and every view the suite calls invalid is refused.
-@tt{raco sql-on-fhir tck} runs it.}
-@item{The ten ViewDefinitions the specification's package publishes as its examples are each
-accepted as published, and no rule this package holds a view to refuses a view the suite runs.}
-@item{The ViewDefinition model is generated from the specification's published package (version
-3.0.0-ballot), not written by hand, so what a view may contain is what the standard says.
-@tt{raco sql-on-fhir check} verifies the generated files are current.}
-@item{Every view in the repository's @tt{guide.md} is checked by the tests, and its examples give
-the rows the text states. This manual is rendered by a test that fails on a broken reference.}
-@item{The command is run by a test as you would run it, which checks what it prints and its exit
-status: the refusals and warnings quoted in this manual, and R4 data read as R4.}]
+tests give the expected rows, and every view the suite calls invalid is refused.}
+@item{The ten ViewDefinitions the specification publishes as examples are each accepted as published.}
+@item{The description of a ViewDefinition is generated from the specification's published package
+(version 3.0.0-ballot), not written by hand, so what a view may contain is what the standard says.}]
 
-@tt{raco test .} in the repository runs all of it. The repository's @tt{TESTING.md} says where the
-suite and the package come from and how to run each check. Both are copied into the repository
-unchanged: the specification's package under the CC0-1.0 licence, the test suite under MIT, as this
-package is.
+The repository's @hyperlink["https://github.com/oloveluck/sql-on-fhir/blob/main/TESTING.md"]{TESTING.md}
+has every check, where the suite and the package come from, and how to run them.
 
 @section{Reference}
 
@@ -1227,15 +1201,15 @@ sets, and the definition's own rules (@secref["refused"]). R6's @tt{resourceDefi
 @defmodule[sql-on-fhir/operations]
 
 @defthing[$sql-run procedure?]{
-On the IG's @tt{SQLRun} definition, registered when the module loads. The view is the subject
-(@tt{subjectResource}), or named by @tt{#:subjectCanonical} or @tt{#:subjectReference} from the
+On the IG's @tt{SQLRun} definition, registered when the module loads. The subject is a view, a SQLQuery or
+a SQLView (@tt{subjectResource}), or named by @tt{#:subjectCanonical} or @tt{#:subjectReference} from the
 data source. Data: @tt{#:resource} inputs (Bundles unwrapped) or the data source, filtered by
 @tt{#:patient}, @tt{#:group} and @tt{#:_since}; @tt{#:_limit}. @tt{#:_format} is @racket["ndjson"]
 (the default), @racket["json"] or @racket["csv"] (with @tt{#:header}) as a Binary, or
-@racket["fhir"] as a Parameters of rows. @tt{#:parameters} is refused, as the definition says of a
-ViewDefinition.}
+@racket["fhir"] as a Parameters of rows. @tt{#:parameters}, a Parameters resource, gives a query's parameters their
+values; with a ViewDefinition it is refused, as the definition says.}
 @defthing[$sql-export procedure?]{
-@tt{#:subject} is a list of views, references or canonicals (in a @tt{Parameters} resource, a
+@tt{#:subject} is a list of views or queries, references or canonicals (in a @tt{Parameters} resource, a
 @tt{subject} with a @tt{name} part and one of @tt{subjectResource}, @tt{subjectCanonical},
 @tt{subjectReference}); completes synchronously with a manifest Parameters: one @tt{output} per
 subject, its result a Binary. @tt{#:_format "fhir"} is refused, as the definition says.}

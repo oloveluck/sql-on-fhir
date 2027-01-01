@@ -230,8 +230,9 @@ in SQL it is the table named by the file (keep one view to a file there).
 `run` answers its rows over the workspace's data in column order. `explain` of one resource
 (`Patient/p1`) shows the rows that resource alone produces, the rows it would produce without the
 `where`, and whether each `where` holds for it. `query("view", "SELECT id FROM Patient")` runs a
-view without a file (source text, or JSON). A workspace's `.sql` files are its own SQL over its
-views (fhir-mcp's tables); they do not yet read `fhir.<Type>` as a table.
+view without a file (source text, or JSON). A workspace's `.sql` files are the SQL of "Queries" above:
+`CREATE VIEW name AS …` is the table `name`, a `SELECT` is a query `run` answers (with `parameters`),
+and both read the workspace's views and `fhir.<Type>`.
 
 ## Common problems
 - ``the SQL reads `:since`, which no annotation declares``: declare it in a comment above the
