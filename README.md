@@ -1,5 +1,10 @@
 # sql-on-fhir — SQL on FHIR
 
+[![CI](https://img.shields.io/github/actions/workflow/status/oloveluck/sql-on-fhir/docs.yml?branch=main&label=CI)](https://github.com/oloveluck/sql-on-fhir/actions/workflows/docs.yml)
+[![Install sql-on-fhir](https://img.shields.io/badge/install-sql--on--fhir-aa00ff)](#install)
+[![Documentation](https://img.shields.io/badge/read-documentation-blue)](https://oloveluck.github.io/sql-on-fhir/)
+[![MIT License](https://img.shields.io/badge/license-MIT-green)](https://github.com/oloveluck/sql-on-fhir/blob/main/LICENSE)
+
 > One of the [FHIR languages](https://github.com/oloveluck/fhir), a set of small languages for health
 > data, built for people and AI agents: turn nested health records into tables, and query them in SQL.
 
