@@ -32,8 +32,7 @@ hold the parser to it, text by text), and
 every example below is compiled by the package's tests and compared with the JSON beside it
 (section 10 says how the document is held).
 
-Language version 1 (2026-11-24; the tokens defined formally and the grammar given for ANTLR as
-well on 2026-12-07; SQL files, section 11, on 2026-12-13). It compiles to ViewDefinitions of SQL
+This is version 1 of the language. It compiles to ViewDefinitions of SQL
 on FHIR 3.0.0-ballot, and SQL files to that version's SQLQuery and SQLView.
 
 ## 1. An example
@@ -674,7 +673,7 @@ select id from Patient
 1:1: unexpected word `select` (keywords are written in capitals: `SELECT`; in lower case `select` is read as part of a path)
 ```
 
-**A statement cannot be compiled.** The four things of section 4, and a path that is not FHIRPath.
+**A statement cannot be compiled.** The five things of section 4, and a path that is not FHIRPath.
 
 ```sof-refused
 SELECT id,
@@ -707,7 +706,8 @@ SELECT id AS `patient-id` FROM Patient
 ## 10. Files, commands, and how this document is held
 
 **Files.** A source text is kept in a file ending `.sof`. What a file holds is told by how it
-begins: `{` is a ViewDefinition as JSON; anything else is source text. A first line
+begins: `{` is a ViewDefinition as JSON, `(` a view as Racket forms (with `#lang sql-on-fhir`), and
+anything else source text. A first line
 `#lang sql-on-fhir` makes the file a Racket module as well, which provides its views
 (`resources`, `(->json)`) and prints them as JSON when run.
 
@@ -728,9 +728,8 @@ same, each checked as a view, with where it begins), `view->sof` and `views->sof
 (`parser/parse.rkt`). The grammar is PUBLISHED three ways — as a brag grammar
 (`parser/grammar.rkt`), as the rules of section 4, and as an ANTLR file (`parser/SqlOnFhir.g4`)
 — and its tokens as data (`parser/lexical.rkt`), as the rules of section 3.4 and as the ANTLR
-file's lexer rules. None of the published forms is loaded to read a text; each is shown to be
-the same grammar as the others and the grammar the hand-written code reads. That is checked,
-not assumed. `parser/notation.rkt` has one abstract form of a grammar and, for each notation, a
+file's lexer rules. None of the published forms is loaded to read a text; the tests show that each is
+the grammar the hand-written code reads. `parser/notation.rkt` has one abstract form of a grammar and, for each notation, a
 reader and a writer; `parser/lexical.rkt` writes a token's rule in ANTLR's notation and reads it
 back. `tests/grammar-test.rkt` fails when:
 
@@ -931,7 +930,7 @@ A statement that does not read (`DELETE`, `CREATE TABLE`) is an error at its fir
 standard asks a builder to say of annotations (one it does not define, a type that is none of the
 six) is a warning.
 
-A SQLQuery or SQLView is written back as SQL (`library->sql`, `raco sql-on-fhir decompile`): a
+A SQLQuery or SQLView is written back as SQL (`library->sql`, `sql-on-fhir decompile`): a
 query as the standard's annotated file — the annotations its SQL does not already say are added —,
 a view as `CREATE VIEW <name> AS` its SQL. Compiled again, it is the same Library (for a query,
 but for its SQL, which the standard defines as the file's text). A Library with an element no

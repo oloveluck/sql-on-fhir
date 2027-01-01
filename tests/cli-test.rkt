@@ -268,7 +268,7 @@
   (define printed (command "decompile" "bp_readings.view.json"))
   (check-equal? (car printed) 0)
   (check-true (string-contains? (file->string (build-path (collection-path "sql-on-fhir") "scribblings" "sql-on-fhir.scrbl"))
-                                (string-append "$ raco sql-on-fhir decompile bp_readings.view.json\n" (cadr printed)))))
+                                (string-append "$ sql-on-fhir decompile bp_readings.view.json\n" (cadr printed)))))
 
 
 ;; ---- queries and SQL views ------------------------------------------------------------------------

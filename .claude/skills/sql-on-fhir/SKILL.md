@@ -9,7 +9,7 @@ Read [`guide.md`](../../../guide.md) first: the ViewDefinition format in brief, 
 and worked example, and the common problems (that guide is what fhir-mcp serves as
 `learn://sql-on-fhir`). This skill is the workflow around it.
 
-`sql-on-fhir` and `raco sql-on-fhir` are the same tool (the standalone build is `dist/bin/sql-on-fhir`).
+`sql-on-fhir` and `raco sql-on-fhir` are the same tool (`sql-on-fhir` is the downloaded one, which needs no Racket).
 
 ## The loop
 0. **Write the view as source text**, a `.sof` file (`LANGUAGE.md` defines it; `guide.md` has the
@@ -42,6 +42,11 @@ and worked example, and the common problems (that guide is what fhir-mcp serves 
    ```
    raco sql-on-fhir run hba1c.sql data/ --format csv --param code=4548-4
    ```
+   ```
+   sex,tests,mean
+   female,2,8.25
+   male,1,6.0
+   ```
    On a FHIR server instead of local data, the same file is sent as the standard's `$sql-run`
    (the Library inline, its views as `context`, the parameters); a server generated from a
    guide serves it when started with `--operation '$sql-run'`:
@@ -51,11 +56,6 @@ and worked example, and the common problems (that guide is what fhir-mcp serves 
    ```
    `--patient Patient/<id>` (again for several) and `--limit <n>` are the operation's `patient`
    and `_limit`, here or on a server.
-   ```
-   sex,tests,mean
-   female,2,8.25
-   male,1,6.0
-   ```
    A `.sql` file may hold several statements separated by `;`; `CREATE VIEW women AS SELECT …` is a
    SQL view the others select from by name. `run` runs the file's query, `--name women` another
    statement; `--with views/` holds more tables (`.sof` views among them). `raco sql-on-fhir
@@ -136,7 +136,8 @@ the ViewDefinition with that url in the data source. Inputs: `#:resource` (resou
 instead of the data source), `#:patient` and `#:group` (a Group's members; each must be in the data
 source), `#:_since`, `#:_limit`, `#:header`. A failure raises `exn:fail:operation` with an
 OperationOutcome: `invalid` for a refused view or input, `processing` for a failure on the data,
-`not-supported` for a Library subject, `#:source` and Parquet. `$sql-export` refuses `_format` `fhir`
+`not-supported` for `#:source` and Parquet. The subject may be a SQLQuery or a SQLView too, with
+`#:parameters` for its values. `$sql-export` refuses `_format` `fhir`
 and two outputs of one name (a subject's `name` part names its output).
 
 A `#lang sql-on-fhir` module provides `resources` (typed views) and `(->json)`:
