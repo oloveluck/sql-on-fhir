@@ -1,7 +1,7 @@
 # sql-on-fhir — SQL on FHIR
 
 [![CI](https://img.shields.io/github/actions/workflow/status/oloveluck/sql-on-fhir/docs.yml?branch=main&label=CI)](https://github.com/oloveluck/sql-on-fhir/actions/workflows/docs.yml)
-[![Install sql-on-fhir](https://img.shields.io/badge/install-sql--on--fhir-aa00ff)](#install)
+[![raco pkg install sql-on-fhir](https://img.shields.io/badge/raco_pkg_install-sql--on--fhir-aa00ff)](https://pkgs.racket-lang.org/package/sql-on-fhir)
 [![Documentation](https://img.shields.io/badge/read-documentation-blue)](https://oloveluck.github.io/sql-on-fhir/)
 [![MIT License](https://img.shields.io/badge/license-MIT-green)](https://github.com/oloveluck/sql-on-fhir/blob/main/LICENSE)
 
@@ -38,7 +38,8 @@ curl -fsSL https://raw.githubusercontent.com/oloveluck/fhir/main/install.sh | sh
 ```
 
 This installs `sql-on-fhir` and the [rest of the FHIR tools](https://github.com/oloveluck/fhir) as native
-binaries, for Linux (x86-64) and macOS. With Racket, `raco sql-on-fhir` is the same command.
+binaries, for Linux (x86-64) and macOS. For Racket,
+`raco pkg install --auto sql-on-fhir` installs it as a package, and the command is `raco sql-on-fhir`.
 
 ## Documentation
 
